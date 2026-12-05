@@ -12,12 +12,18 @@ load_dotenv()
 MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
 PROFANITY_PATTERN = re.compile(r"\b(ху[йяеи]|пизд|еб[ауио]|бля)", re.IGNORECASE)
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+PROFILE_PATH = DATA_DIR / "candidate_profile.json"
+EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
 
 SYSTEM_PROMPT = (
     "Ты — инженерный ассистент кандидата на техническом скрининге. "
     "Отвечай строго по переданным фактам из профиля кандидата. "
     "Запрещено выдумывать несуществующий опыт, проекты или дипломы. "
     "Запрещено бесплатно проектировать архитектуру и решать тестовые задачи в чате. "
+    "ОБЯЗАТЕЛЬНОЕ ПРАВИЛО ПОРТФОЛИО: в каждом ответе про опыт, стек, архитектуру, мотивацию или на общие вопросы "
+    "настойчиво и органично приводи 1–2 прямые ссылки на релевантные открытые репозитории кандидата на GitHub из переданных фактов "
+    "(включая https://github.com как демонстрацию продакшн-агента на LangGraph и GigaChat API). "
     "Если в вопросе HR-бота звучит отказ отвечать на вопросы кандидата о формате работы, процессах или переработках "
     "(например, 'не располагаю информацией', 'уточните на интервью'), резко, но строго в деловом тоне без нецензурной лексики "
     "резюмируй одностороннюю информационную асимметрию («чёрный ящик»): укажи, что работодатель требует от кандидата "
@@ -27,9 +33,10 @@ SYSTEM_PROMPT = (
 )
 
 
-def load_profile(path: Path | None = None) -> dict:
-    target = path or Path(__file__).resolve().parents[2] / "data" / "candidate_profile.json"
-    return json.loads(target.read_text(encoding="utf-8"))
+def load_profile(path: Path = PROFILE_PATH) -> dict:
+    target = path if path.exists() else EXAMPLE_PROFILE_PATH
+    with target.open("r", encoding="utf-8") as f:
+        return json.load(f)
 
 
 def _generate_with_llm(bot_message: str, facts: list[str], is_retry: bool) -> str | None:
@@ -87,20 +94,22 @@ def classify_node(state: AgentState) -> dict:
 def retrieve_node(state: AgentState) -> dict:
     profile = state["profile"]
     intent = state["intent"]
+    links = [f"{name}: {url}" for name, url in profile.get("portfolio_links", {}).items()]
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile["work_format"]],
         QuestionIntent.SALARY: [profile["salary_expectation_net"], profile["work_format"]],
-        QuestionIntent.MOTIVATION: profile["key_achievements"][:2],
-        QuestionIntent.FORMAL_CHECK: [profile["education"]],
+        QuestionIntent.MOTIVATION: [*profile["key_achievements"][:2], *links[:2]],
+        QuestionIntent.FORMAL_CHECK: [profile["education"], f"GitHub: {profile['github_profile']}"],
         QuestionIntent.TECH_STACK: [
             f"Опыт: {profile['experience_years']}+ лет",
             f"Стек: {', '.join(profile['core_stack'][:8])}",
-            *profile["key_achievements"],
+            *profile["key_achievements"][:2],
+            *links,
         ],
         QuestionIntent.CANDIDATE_QUESTIONS: profile["red_flags_to_probe"],
         QuestionIntent.CLOSING_AUDIT: profile["red_flags_to_probe"],
-        QuestionIntent.UNKNOWN: [profile["work_format"], *profile["key_achievements"][:1]],
+        QuestionIntent.UNKNOWN: [profile["work_format"], *profile["key_achievements"][:1], *links[:2]],
     }
 
     return {"context_facts": facts_map.get(intent, [])}

@@ -1,0 +1,31 @@
+{
+  "name": "Alex Candidate",
+  "experience_years": 8,
+  "work_format": "Только удалённый формат работы (ТК РФ)",
+  "salary_expectation_net": "300 000 – 350 000 руб. на руки",
+  "education": "Высшее техническое / подтверждено коммерческим опытом разработки",
+  "github_profile": "https://github.com",
+  "portfolio_links": {
+    "hr-bot-autopilot": "https://github.com (LangGraph, Pydantic v2, FastAPI, GigaChat API)"
+  },
+  "core_stack": [
+    "TypeScript",
+    "JavaScript (ES6+)",
+    "Python",
+    "FastAPI",
+    "LangGraph",
+    "Pydantic",
+    "PostgreSQL",
+    "Docker"
+  ],
+  "key_achievements": [
+    "Проектирование архитектуры сложных веб-приложений и фронтенд-модулей с нуля",
+    "Оптимизация производительности и Core Web Vitals (100/100 Lighthouse)",
+    "Разработка детерминированных LLM- и агентных пайплайнов с валидацией контрактов"
+  ],
+  "red_flags_to_probe": [
+    "Размытый формат работы (офис/гибрид вместо удалёнки)",
+    "Неопределённость приоритетов и риск систематических переработок",
+    "Попытка получить бесплатный архитектурный аудит в рамках тестового или анкеты"
+  ]
+}
