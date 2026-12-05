@@ -43,11 +43,24 @@
 
 ## 🚀 Быстрый старт
 
+1. Установите зависимости и скопируйте шаблон переменных окружения:
 ```bash
 pip install -e ".[dev]"
+cp .env.example .env
+```
+
+2. Прогоните тесты и запустите нужный режим:
+```bash
+# Регрессионные тесты роутинга и guardrails
 pytest
+
+# Запуск REST API (Swagger UI: http://127.0.0/docs)
 uvicorn hr_autopilot.api:app --reload
 
+# Автопилот в Telegram (userbot с имитацией набора текста)
 python -m hr_autopilot.tg_userbot
+
+# Бот-адаптер для мессенджера MAX
 python -m hr_autopilot.max_bot
 ```
+
