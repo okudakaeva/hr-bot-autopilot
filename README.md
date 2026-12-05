@@ -1,6 +1,6 @@
 # 🤖 HR-Bot Autopilot (`hr-bot-autopilot`)
 
-[![CI](https://github.com)](https://github.com)
+[![CI](https://github.com/okudakaeva/hr-bot-autopilot/actions/workflows/ci.yml/badge.svg)](https://github.com/okudakaeva/hr-bot-autopilot/actions/workflows/ci.yml)
 
 Детерминированный стейтфул-агент на базе **LangGraph**, **Pydantic v2** и **FastAPI** для автоматического прохождения первичных скринингов корпоративных HR-ботов и генерации встречных вопросов по узким местам вакансии.
 
