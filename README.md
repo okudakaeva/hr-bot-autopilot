@@ -47,6 +47,8 @@
 ```bash
 pip install -e ".[dev]"
 cp .env.example .env
+cp data/candidate_profile.example.json data/candidate_profile.json
+cp data/prompts.example.json data/prompts.json
 ```
 
 2. Прогоните тесты и запустите нужный режим:
@@ -54,7 +56,7 @@ cp .env.example .env
 # Регрессионные тесты роутинга и guardrails
 pytest
 
-# Запуск REST API (Swagger UI: http://127.0.0/docs)
+# Запуск REST API (Swagger UI: http://127.0.0.1:8000/docs)
 uvicorn hr_autopilot.api:app --reload
 
 # Автопилот в Telegram (userbot с имитацией набора текста)
