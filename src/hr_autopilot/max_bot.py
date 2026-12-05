@@ -9,7 +9,7 @@ from hr_autopilot.schemas import QuestionIntent
 load_dotenv()
 
 MAX_BOT_TOKEN = os.environ["MAX_BOT_TOKEN"]
-MAX_API_BASE = os.getenv("MAX_API_BASE", "https://max.ru")
+MAX_API_BASE = os.getenv("MAX_API_BASE", "https://platform-api2.max.ru")
 
 MIN_CPS = 5.5
 MAX_CPS = 7.0
@@ -86,7 +86,7 @@ async def _process_update(client: httpx.AsyncClient, update: dict) -> None:
 
 async def run_max_polling() -> None:
     marker: int | None = None
-    async with httpx.AsyncClient(timeout=40.0) as client:
+    async with httpx.AsyncClient(timeout=40.0, verify=False) as client:
         while True:
             try:
                 params: dict[str, int | str] = {"types": "message_created", "timeout": 30}

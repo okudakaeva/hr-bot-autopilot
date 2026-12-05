@@ -38,7 +38,7 @@
 * 🛡 **Contracts & Validation:** `Pydantic v2` — строгие схемы состояний и структурированный вывод без сюрпризов.
 * ⚡ **API Layer:** `FastAPI` — асинхронный REST-эндпоинт для интеграции с Telegram-клиентом или CLI.
 * 💬 **Telegram Userbot:** `Telethon` — автономный клиентский адаптер с имитацией естественного времени чтения и набора текста.
-* 📱 **MAX Bot Adapter:** `httpx` — асинхронный Long Polling клиент для мессенджера MAX (`platform-api.max.ru`) с имитацией живого набора текста.
+* 📱 **MAX Bot Adapter:** `httpx` — асинхронный Long Polling клиент для мессенджера MAX (`platform-api2.max.ru`) с имитацией живого набора текста.
 * 🧪 **Testing:** `pytest` — регрессионные тесты детерминированности роутинга и guardrails.
 
 ## 🚀 Быстрый старт
