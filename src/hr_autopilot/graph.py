@@ -1,13 +1,11 @@
 import json
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
 from openai import OpenAI
 from langgraph.graph import StateGraph, END
 from hr_autopilot.schemas import AgentState, QuestionIntent
-import re
-
-load_dotenv()
 
 MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
@@ -15,31 +13,25 @@ PROFANITY_PATTERN = re.compile(r"\b(ху[йяеи]|пизд|еб[ауио]|бл�
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 PROFILE_PATH = DATA_DIR / "candidate_profile.json"
 EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
+PROMPTS_PATH = DATA_DIR / "prompts.json"
+EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 
-SYSTEM_PROMPT = (
-    "Ты — инженерный ассистент кандидата на техническом скрининге. "
-    "Отвечай строго по переданным фактам из профиля кандидата. "
-    "Запрещено выдумывать несуществующий опыт, проекты или дипломы. "
-    "Запрещено бесплатно проектировать архитектуру и решать тестовые задачи в чате. "
-    "ОБЯЗАТЕЛЬНОЕ ПРАВИЛО ПОРТФОЛИО: в каждом ответе про опыт, стек, архитектуру, мотивацию или на общие вопросы "
-    "настойчиво и органично приводи 1–2 прямые ссылки на релевантные открытые репозитории кандидата на GitHub из переданных фактов "
-    "(включая https://github.com как демонстрацию продакшн-агента на LangGraph и GigaChat API). "
-    "Если в вопросе HR-бота звучит отказ отвечать на вопросы кандидата о формате работы, процессах или переработках "
-    "(например, 'не располагаю информацией', 'уточните на интервью'), резко, но строго в деловом тоне без нецензурной лексики "
-    "резюмируй одностороннюю информационную асимметрию («чёрный ящик»): укажи, что работодатель требует от кандидата "
-    "подробный технический разбор на входе, но не предоставляет достоверных сведений о вакансии и рисках переработок, "
-    "после чего вежливо закрой диалог фразой «Вопросов больше нет, всего доброго». "
-    "Стиль: сдержанный, профессиональный, лаконичный (2–3 предложения, строго не более 600 символов)."
-)
+load_dotenv()
 
 
-def load_profile(path: Path = PROFILE_PATH) -> dict:
-    target = path if path.exists() else EXAMPLE_PROFILE_PATH
+def load_prompts(path: Path | None = None) -> dict:
+    target = path or (PROMPTS_PATH if PROMPTS_PATH.exists() else EXAMPLE_PROMPTS_PATH)
     with target.open("r", encoding="utf-8") as f:
         return json.load(f)
 
 
-def _generate_with_llm(bot_message: str, facts: list[str], is_retry: bool) -> str | None:
+def load_profile(path: Path | None = None) -> dict:
+    target = path or (PROFILE_PATH if PROFILE_PATH.exists() else EXAMPLE_PROFILE_PATH)
+    with target.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _generate_with_llm(bot_message: str, facts: list[str], system_prompt: str, is_retry: bool) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         return None
@@ -53,12 +45,12 @@ def _generate_with_llm(bot_message: str, facts: list[str], is_retry: bool) -> st
 
     client = OpenAI(
         api_key=api_key,
-        base_url=os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1"),
+        base_url=os.getenv("LLM_BASE_URL", "https://cloud.ru"),
     )
     response = client.chat.completions.create(
         model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
         messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         temperature=0.3,
@@ -116,13 +108,20 @@ def retrieve_node(state: AgentState) -> dict:
 
 
 def draft_node(state: AgentState) -> dict:
+    prompts = load_prompts()
+    profile = state["profile"]
     intent = state["intent"]
     facts = state["context_facts"]
     rev = state.get("revision_count", 0)
 
     llm_reply = None
     try:
-        llm_reply = _generate_with_llm(state["bot_message"], facts, is_retry=rev > 0)
+        llm_reply = _generate_with_llm(
+            state["bot_message"],
+            facts,
+            system_prompt=prompts["system_prompt"],
+            is_retry=rev > 0,
+        )
     except Exception as exc:
         print(f"[LLM ERROR]: {type(exc).__name__}: {exc}")
         llm_reply = None
@@ -130,49 +129,18 @@ def draft_node(state: AgentState) -> dict:
     if llm_reply:
         return {"draft_reply": llm_reply, "revision_count": rev + 1}
 
-    match intent:
-        case QuestionIntent.GREETING:
-            reply = "Здравствуйте! Да, удобно, готова ответить на вопросы."
-        case QuestionIntent.SALARY:
-            reply = (
-                f"Ориентируюсь на {facts[0]}, рассматриваю {facts[1].lower()}. "
-                "Итоговые условия готова обсудить по результатам технического интервью."
-            )
-        case QuestionIntent.MOTIVATION:
-            reply = (
-                "Ищу сложные инженерные задачи, где востребован опыт построения "
-                "надёжной архитектуры и оптимизации высоконагруженных систем."
-            )
-        case QuestionIntent.FORMAL_CHECK:
-            reply = (
-                f"{facts[0]}. В коммерческой разработке применяю системный инженерный подход, "
-                "подтверждённый реальными проектами и кодом."
-            )
-        case QuestionIntent.TECH_STACK:
-            reply = (
-                f"{facts[0]}. {facts[1]}. Специализируюсь на проектировании модульной архитектуры, "
-                "строгой типизации контрактов и детерминированных пайплайнах. "
-                "Детальный разбор архитектуры готова провести на техническом интервью."
-            )
-        case QuestionIntent.CANDIDATE_QUESTIONS:
-            reply = (
-                "Подскажите, допускается ли для этой роли полностью удалённый формат по ТК РФ "
-                "и как в команде организовано планирование задач без авральных переключений? "
-                "Других вопросов нет, спасибо."
-            )
-        case QuestionIntent.CLOSING_AUDIT:
-            reply = (
-                "Понятно: по ключевым условиям труда (формату работы, процессам планирования и рискам переработок) "
-                "информации у вас нет. Получается односторонний «чёрный ящик»: от кандидата на входе требуют подробный "
-                "разбор стека, но при этом не предоставляют достоверных сведений о вакансии. Вопросов больше нет, всего доброго."
-            )
-        case _:
-            reply = "Готова подробно обсудить задачи проекта и технические детали на интервью с командой."
-
-    if rev > 0:
-        reply = reply[: MAX_REPLY_CHARS - 3].rsplit(" ", 1)[0] + "..."
-
+    template = prompts["fallbacks"].get(intent.value, prompts["fallbacks"]["unknown"])
+    reply = template.format(
+        work_format=profile.get("work_format", ""),
+        salary_expectation_net=profile.get("salary_expectation_net", ""),
+        education=profile.get("education", ""),
+        experience_years=profile.get("experience_years", ""),
+        github_profile=profile.get("github_profile", ""),
+        core_stack=", ".join(profile.get("core_stack", [])[:8]),
+        top_achievements="; ".join(profile.get("key_achievements", [])[:2]),
+    )
     return {"draft_reply": reply, "revision_count": rev + 1}
+
 
 def guardrails_node(state: AgentState) -> dict:
     reply = state["draft_reply"]

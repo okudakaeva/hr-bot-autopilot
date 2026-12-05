@@ -8,3 +8,4 @@ __pycache__/
 .idea/
 *.session*
 data/candidate_profile.json
+data/prompts.json
