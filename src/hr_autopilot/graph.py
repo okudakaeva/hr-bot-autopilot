@@ -15,6 +15,9 @@ PROFILE_PATH = DATA_DIR / "candidate_profile.json"
 EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
 PROMPTS_PATH = DATA_DIR / "prompts.json"
 EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
+KEYBOARD_WHITELIST = re.compile(
+    r"[^А-Яа-яЁёA-Za-z0-9\s.,!?;:\-()\"'/@#%&*+=_<>[\]{}|\\~^$№]"
+)
 
 load_dotenv()
 
@@ -45,7 +48,7 @@ def _generate_with_llm(bot_message: str, facts: list[str], system_prompt: str, i
 
     client = OpenAI(
         api_key=api_key,
-        base_url=os.getenv("LLM_BASE_URL", "https://cloud.ru"),
+        base_url=os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1"),
     )
     response = client.chat.completions.create(
         model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
@@ -106,6 +109,39 @@ def retrieve_node(state: AgentState) -> dict:
 
     return {"context_facts": facts_map.get(intent, [])}
 
+def _humanize_text(text: str) -> str:
+    replacements = {
+        "«": '"',
+        "»": '"',
+        "„": '"',
+        "“": '"',
+        "”": '"',
+        "‘": "'",
+        "’": "'",
+        "—": "-",
+        "–": "-",
+        "−": "-",
+        "…": "...",
+        "\u00a0": " ",
+        "\u202f": " ",
+        "\u200b": "",
+        "\u200c": "",
+        "\u200d": "",
+        "\ufeff": "",
+        "\u00ad": "",
+    }
+    for src, dst in replacements.items():
+        text = text.replace(src, dst)
+
+    text = re.sub(r"(\*\*|__|`)", "", text)
+
+    text = KEYBOARD_WHITELIST.sub("", text)
+
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+
+    return text.strip()
+
 
 def draft_node(state: AgentState) -> dict:
     prompts = load_prompts()
@@ -127,7 +163,7 @@ def draft_node(state: AgentState) -> dict:
         llm_reply = None
 
     if llm_reply:
-        return {"draft_reply": llm_reply, "revision_count": rev + 1}
+        return {"draft_reply": _humanize_text(llm_reply), "revision_count": rev + 1}
 
     template = prompts["fallbacks"].get(intent.value, prompts["fallbacks"]["unknown"])
     reply = template.format(
@@ -139,7 +175,7 @@ def draft_node(state: AgentState) -> dict:
         core_stack=", ".join(profile.get("core_stack", [])[:8]),
         top_achievements="; ".join(profile.get("key_achievements", [])[:2]),
     )
-    return {"draft_reply": reply, "revision_count": rev + 1}
+    return {"draft_reply": _humanize_text(reply), "revision_count": rev + 1}
 
 
 def guardrails_node(state: AgentState) -> dict:

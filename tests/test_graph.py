@@ -1,6 +1,6 @@
 import pytest
 import hr_autopilot.graph as graph_mod
-from hr_autopilot.graph import build_screening_graph, load_profile
+from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text
 from hr_autopilot.schemas import QuestionIntent
 
 
@@ -52,4 +52,26 @@ def test_closing_audit_on_evasive_bot_reply():
     res = _run("К сожалению, этой информацией о процессах и переработках я не располагаю.")
     assert res["intent"] == QuestionIntent.CLOSING_AUDIT
     assert len(res["draft_reply"]) > 20
+    assert res["passed_guardrails"] is True
+
+def test_humanize_text_strips_ai_typography_and_non_keyboard_chars():
+    dirty_ai_text = (
+        "Привет\u00a0— это «чёрный ящик» с **жирным** текстом, "
+        "`кодом`, буллитом •, эмодзи 🤖 и невидимым\u200b пробелом…"
+    )
+    cleaned = _humanize_text(dirty_ai_text)
+
+    assert cleaned == 'Привет - это "чёрный ящик" с жирным текстом, кодом, буллитом , эмодзи и невидимым пробелом...'
+    for forbidden in ("«", "»", "—", "–", "•", "🤖", "\u200b", "\u00a0", "**", "`", "…"):
+        assert forbidden not in cleaned
+
+
+def test_graph_output_is_always_humanized(monkeypatch):
+    monkeypatch.setattr(
+        graph_mod,
+        "_generate_with_llm",
+        lambda *args, **kwargs: "Мой стек — «Python» и **FastAPI** 🚀\u200b",
+    )
+    res = _run("Расскажите про ваш стек на Python")
+    assert res["draft_reply"] == 'Мой стек - "Python" и FastAPI'
     assert res["passed_guardrails"] is True
