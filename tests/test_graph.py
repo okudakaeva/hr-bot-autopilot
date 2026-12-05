@@ -33,7 +33,7 @@ def test_salary_intent_and_guardrails():
 def test_education_formal_check():
     res = _run("Уточните статус высшего образования. Есть ли диплом?")
     assert res["intent"] == QuestionIntent.FORMAL_CHECK
-    assert "УЭМК" in res["draft_reply"]
+    assert "подтверждено 20+ годами" in res["draft_reply"]
     assert res["passed_guardrails"] is True
 
 
