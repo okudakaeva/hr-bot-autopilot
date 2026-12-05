@@ -10,7 +10,7 @@ load_dotenv()
 
 API_ID = int(os.environ["TG_API_ID"])
 API_HASH = os.environ["TG_API_HASH"]
-TARGET_BOT = os.getenv("HR_BOT_USERNAME", "sber_gigacruiter_bot")
+TARGET_BOT = os.getenv("HR_BOT_USERNAME", "Giga_recruiter_bot")
 AUTO_SEND = os.getenv("AUTO_SEND", "false").lower() == "true"
 
 # Скорость живой печати: ~5.5–7 символов в секунду (330–420 зн./мин)
