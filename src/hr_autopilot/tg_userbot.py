@@ -47,6 +47,8 @@ async def on_hr_bot_message(event: events.NewMessage.Event) -> None:
     if not text:
         return
 
+    print(f"\n📩 [Входящий от @{TARGET_BOT}]: {text}")
+
     result = graph.invoke(
         {
             "bot_message": text,
@@ -60,19 +62,24 @@ async def on_hr_bot_message(event: events.NewMessage.Event) -> None:
         }
     )
     reply = result["draft_reply"]
+    print(f"🧠 [Intent: {result['intent'].value}] Сгенерирован ответ ({len(reply)} симв.)")
 
     if AUTO_SEND:
         read_delay, typing_delay = _estimate_human_delays(len(text), len(reply))
+        print(f"⏳ [Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
         await asyncio.sleep(read_delay)
         await _simulate_human_typing(event.chat_id, typing_delay)
         await event.respond(reply)
+        print(f"🚀 [Отправлено в чат]: {reply}")
     else:
         await client.send_message(
             "me",
             f"🤖 **Вопрос HR-бота ({result['intent'].value}):**\n{text}\n\n✅ **Готовый ответ:**\n`{reply}`",
         )
+        print("📌 [Черновик отправлен в Избранное]")
 
 
 if __name__ == "__main__":
+    print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")
     client.start()
     client.run_until_disconnected()
