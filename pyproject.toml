@@ -55,3 +55,7 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+]
+
