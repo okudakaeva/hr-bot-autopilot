@@ -5,18 +5,25 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from langgraph.graph import StateGraph, END
 from hr_autopilot.schemas import AgentState, QuestionIntent
+import re
 
 load_dotenv()
 
 MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
+PROFANITY_PATTERN = re.compile(r"\b(ху[йяеи]|пизд|еб[ауио]|бля)", re.IGNORECASE)
 
 SYSTEM_PROMPT = (
     "Ты — инженерный ассистент кандидата на техническом скрининге. "
     "Отвечай строго по переданным фактам из профиля кандидата. "
     "Запрещено выдумывать несуществующий опыт, проекты или дипломы. "
     "Запрещено бесплатно проектировать архитектуру и решать тестовые задачи в чате. "
-    "Стиль: спокойный, профессиональный, лаконичный (2–3 предложения, не более 600 символов)."
+    "Если в вопросе HR-бота звучит отказ отвечать на вопросы кандидата о формате работы, процессах или переработках "
+    "(например, 'не располагаю информацией', 'уточните на интервью'), резко, но строго в деловом тоне без нецензурной лексики "
+    "резюмируй одностороннюю информационную асимметрию («чёрный ящик»): укажи, что работодатель требует от кандидата "
+    "подробный технический разбор на входе, но не предоставляет достоверных сведений о вакансии и рисках переработок, "
+    "после чего вежливо закрой диалог фразой «Вопросов больше нет, всего доброго». "
+    "Стиль: сдержанный, профессиональный, лаконичный (2–3 предложения, строго не более 600 символов)."
 )
 
 
@@ -47,8 +54,9 @@ def _generate_with_llm(bot_message: str, facts: list[str], is_retry: bool) -> st
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=0.2,
-        max_tokens=250,
+        temperature=0.3,
+        max_tokens=2500,
+        extra_body={"provider": {"sort": "price"}},
     )
     return (response.choices[0].message.content or "").strip()
 
@@ -68,6 +76,8 @@ def classify_node(state: AgentState) -> dict:
         intent = QuestionIntent.CANDIDATE_QUESTIONS
     elif any(k in text for k in ("опыт", "стек", "python", "архитектур", "llm", "fastapi", "rag")):
         intent = QuestionIntent.TECH_STACK
+    elif any(k in text for k in ("не располагаю", "нет информации", "не могу подсказать", "обсуждается на интервью")):
+        intent = QuestionIntent.CLOSING_AUDIT
     else:
         intent = QuestionIntent.UNKNOWN
 
@@ -89,8 +99,10 @@ def retrieve_node(state: AgentState) -> dict:
             *profile["key_achievements"],
         ],
         QuestionIntent.CANDIDATE_QUESTIONS: profile["red_flags_to_probe"],
+        QuestionIntent.CLOSING_AUDIT: profile["red_flags_to_probe"],
         QuestionIntent.UNKNOWN: [profile["work_format"], *profile["key_achievements"][:1]],
     }
+
     return {"context_facts": facts_map.get(intent, [])}
 
 
@@ -102,7 +114,8 @@ def draft_node(state: AgentState) -> dict:
     llm_reply = None
     try:
         llm_reply = _generate_with_llm(state["bot_message"], facts, is_retry=rev > 0)
-    except Exception:
+    except Exception as exc:
+        print(f"[LLM ERROR]: {type(exc).__name__}: {exc}")
         llm_reply = None
 
     if llm_reply:
@@ -138,6 +151,12 @@ def draft_node(state: AgentState) -> dict:
                 "и как в команде организовано планирование задач без авральных переключений? "
                 "Других вопросов нет, спасибо."
             )
+        case QuestionIntent.CLOSING_AUDIT:
+            reply = (
+                "Понятно: по ключевым условиям труда (формату работы, процессам планирования и рискам переработок) "
+                "информации у вас нет. Получается односторонний «чёрный ящик»: от кандидата на входе требуют подробный "
+                "разбор стека, но при этом не предоставляют достоверных сведений о вакансии. Вопросов больше нет, всего доброго."
+            )
         case _:
             reply = "Готова подробно обсудить задачи проекта и технические детали на интервью с командой."
 
@@ -146,11 +165,10 @@ def draft_node(state: AgentState) -> dict:
 
     return {"draft_reply": reply, "revision_count": rev + 1}
 
-
 def guardrails_node(state: AgentState) -> dict:
     reply = state["draft_reply"]
     within_limit = len(reply) <= MAX_REPLY_CHARS
-    no_profanity = not any(bad in reply.lower() for bad in ("хуй", "пизд", "еб", "бля"))
+    no_profanity = not bool(PROFANITY_PATTERN.search(reply))
     return {"passed_guardrails": within_limit and no_profanity}
 
 

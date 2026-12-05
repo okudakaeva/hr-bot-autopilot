@@ -42,3 +42,10 @@ def test_counter_questions_probe_remote_and_overtime():
     assert res["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
     assert "удалённый формат" in res["draft_reply"]
     assert res["passed_guardrails"] is True
+
+def test_closing_audit_on_evasive_bot_reply():
+    res = _run("К сожалению, этой информацией о процессах и переработках я не располагаю.")
+    assert res["intent"] == QuestionIntent.CLOSING_AUDIT
+    assert "чёрный ящик" in res["draft_reply"]
+    assert "достоверных сведений" in res["draft_reply"]
+    assert res["passed_guardrails"] is True

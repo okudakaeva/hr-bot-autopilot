@@ -10,6 +10,7 @@ class QuestionIntent(str, Enum):
     TECH_STACK = "tech_stack"
     FORMAL_CHECK = "formal_check"
     CANDIDATE_QUESTIONS = "candidate_questions"
+    CLOSING_AUDIT = "closing_audit"
     UNKNOWN = "unknown"
 
 
