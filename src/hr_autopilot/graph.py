@@ -3,7 +3,7 @@ import os
 import re
 from pathlib import Path
 from dotenv import load_dotenv
-from openai import OpenAI
+from openai import AsyncOpenAI
 from langgraph.graph import StateGraph, END
 from hr_autopilot.schemas import AgentState, QuestionIntent
 
@@ -34,7 +34,13 @@ def load_profile(path: Path | None = None) -> dict:
         return json.load(f)
 
 
-def _generate_with_llm(bot_message: str, facts: list[str], system_prompt: str, is_retry: bool, vacancy_context: str = "") -> str | None:
+async def _generate_with_llm(
+    bot_message: str,
+    facts: list[str],
+    system_prompt: str,
+    is_retry: bool,
+    vacancy_context: str = "",
+) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         return None
@@ -48,21 +54,22 @@ def _generate_with_llm(bot_message: str, facts: list[str], system_prompt: str, i
         f"Сформулируй ответ кандидата.{retry_hint}"
     )
 
-    client = OpenAI(
+    async with AsyncOpenAI(
         api_key=api_key,
-        base_url=os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1"),
-    )
-    response = client.chat.completions.create(
-        model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.3,
-        max_tokens=2500,
-        extra_body={"provider": {"sort": "price"}},
-    )
+        base_url=os.getenv("LLM_BASE_URL", "https://cloud.ru"),
+    ) as client:
+        response = await client.chat.completions.create(
+            model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.3,
+            max_tokens=2500,
+            extra_body={"provider": {"sort": "price"}},
+        )
     return (response.choices[0].message.content or "").strip()
+
 
 
 def classify_node(state: AgentState) -> dict:
@@ -145,7 +152,7 @@ def _humanize_text(text: str) -> str:
     return text.strip()
 
 
-def draft_node(state: AgentState) -> dict:
+async def draft_node(state: AgentState) -> dict:
     prompts = load_prompts()
     profile = state["profile"]
     intent = state["intent"]
@@ -154,7 +161,7 @@ def draft_node(state: AgentState) -> dict:
 
     llm_reply = None
     try:
-        llm_reply = _generate_with_llm(
+        llm_reply = await _generate_with_llm(
             state["bot_message"],
             facts,
             system_prompt=prompts["system_prompt"],

@@ -16,7 +16,7 @@ def isolated_templates(monkeypatch):
 def test_screen_endpoint_uses_llm_when_available(monkeypatch, isolated_templates):
     expected_llm_reply = "Коммерческий опыт 8+ лет на TypeScript и Python. Подробнее: https://github.com"
 
-    def fake_llm(
+    async def fake_llm(
         bot_message: str,
         facts: list[str],
         system_prompt: str,

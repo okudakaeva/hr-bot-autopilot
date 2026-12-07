@@ -11,9 +11,9 @@ def isolate_environment(monkeypatch):
     monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
 
 
-def _run(message: str) -> dict:
+async def _run(message: str) -> dict:
     graph = build_screening_graph()
-    return graph.invoke(
+    return await graph.ainvoke(
         {
             "bot_message": message,
             "vacancy_context": "AI Engineer",
@@ -27,32 +27,37 @@ def _run(message: str) -> dict:
     )
 
 
-def test_salary_intent_and_guardrails():
-    res = _run("Какой у Вас желаемый уровень заработной платы?")
+@pytest.mark.asyncio
+async def test_salary_intent_and_guardrails():
+    res = await _run("Какой у Вас желаемый уровень заработной платы?")
     assert res["intent"] == QuestionIntent.SALARY
     assert "300 000" in res["draft_reply"]
     assert res["passed_guardrails"] is True
 
 
-def test_education_formal_check():
-    res = _run("Уточните статус высшего образования. Есть ли диплом?")
+@pytest.mark.asyncio
+async def test_education_formal_check():
+    res = await _run("Уточните статус высшего образования. Есть ли диплом?")
     assert res["intent"] == QuestionIntent.FORMAL_CHECK
     assert "подтверждено" in res["draft_reply"]
     assert res["passed_guardrails"] is True
 
 
-def test_counter_questions_probe_remote_and_overtime():
-    res = _run("Остались ли у Вас какие-либо вопросы ко мне?")
+@pytest.mark.asyncio
+async def test_counter_questions_probe_remote_and_overtime():
+    res = await _run("Остались ли у Вас какие-либо вопросы ко мне?")
     assert res["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
     assert "удалённый формат" in res["draft_reply"]
     assert res["passed_guardrails"] is True
 
 
-def test_closing_audit_on_evasive_bot_reply():
-    res = _run("К сожалению, этой информацией о процессах и переработках я не располагаю.")
+@pytest.mark.asyncio
+async def test_closing_audit_on_evasive_bot_reply():
+    res = await _run("К сожалению, этой информацией о процессах и переработках я не располагаю.")
     assert res["intent"] == QuestionIntent.CLOSING_AUDIT
     assert len(res["draft_reply"]) > 20
     assert res["passed_guardrails"] is True
+
 
 def test_humanize_text_strips_ai_typography_and_non_keyboard_chars():
     dirty_ai_text = (
@@ -66,25 +71,26 @@ def test_humanize_text_strips_ai_typography_and_non_keyboard_chars():
         assert forbidden not in cleaned
 
 
-def test_graph_output_is_always_humanized(monkeypatch):
-    monkeypatch.setattr(
-        graph_mod,
-        "_generate_with_llm",
-        lambda *args, **kwargs: "Мой стек — «Python» и **FastAPI** 🚀\u200b",
-    )
-    res = _run("Расскажите про ваш стек на Python")
+@pytest.mark.asyncio
+async def test_graph_output_is_always_humanized(monkeypatch):
+    async def fake_llm(*args, **kwargs):
+        return "Мой стек — «Python» и **FastAPI** 🚀\u200b"
+
+    monkeypatch.setattr(graph_mod, "_generate_with_llm", fake_llm)
+    res = await _run("Расскажите про ваш стек на Python")
     assert res["draft_reply"] == 'Мой стек - "Python" и FastAPI'
     assert res["passed_guardrails"] is True
 
-def test_graph_passes_vacancy_context_to_llm(monkeypatch):
+
+@pytest.mark.asyncio
+async def test_graph_passes_vacancy_context_to_llm(monkeypatch):
     captured = {}
 
-    def spy_llm(bot_message, facts, system_prompt, is_retry, vacancy_context=""):
+    async def spy_llm(bot_message, facts, system_prompt, is_retry, vacancy_context=""):
         captured["vacancy_context"] = vacancy_context
         return "Готова обсудить стек под задачи Agentic Platform."
 
     monkeypatch.setattr(graph_mod, "_generate_with_llm", spy_llm)
-    res = _run("Расскажите про ваш опыт с агентами")
+    res = await _run("Расскажите про ваш опыт с агентами")
     assert captured["vacancy_context"] == "AI Engineer"
     assert res["passed_guardrails"] is True
-

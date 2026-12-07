@@ -55,7 +55,7 @@ class ScreeningSessionManager:
                 vac = await resolve_vacancy_from_message(bot_message)
                 vacancy_context = vac.to_context() if vac else ""
 
-        return self.graph.invoke(
+        return await self.graph.ainvoke(
             {
                 "bot_message": bot_message,
                 "vacancy_context": vacancy_context,
