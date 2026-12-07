@@ -6,7 +6,7 @@ import httpx
 from hr_autopilot.schemas import PortfolioWork
 
 NOISE_SECTION_PATTERN = re.compile(
-    r"(установк|install|запуск|quickstart|лицензи|license|структур[аы]\s+проект|скрижал|боевой\s+лог|contributing)",
+    r"(установк|install|запуск|quickstart|лицензи|license|структур[аы]\s+проект|скрижал|боевой\s+лог|coming\s+soon|contributing)",
     re.IGNORECASE,
 )
 HTML_BOILERPLATE_PATTERN = re.compile(
