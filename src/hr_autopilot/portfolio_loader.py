@@ -11,7 +11,6 @@ USER_AGENT = (
 
 
 def resolve_primary_profile_url(profile: dict) -> str:
-    """Возвращает основную ссылку на витрину кандидата (portfolio_profile или legacy github_profile)."""
     return str(
         profile.get("portfolio_profile")
         or profile.get("github_profile")
@@ -83,7 +82,6 @@ def parse_github_pinned_html(raw_html: str, base_url: str = "https://github.com"
 
 
 def parse_opengraph_html(url: str, raw_html: str, fallback_title: str = "") -> PortfolioWork | None:
-    """Универсальный парсер OpenGraph/meta-тегов для любых сайтов, блогов и портфолио."""
     def _meta(prop_or_name: str) -> str:
         pattern = re.compile(
             rf'<meta[^>]+(?:property|name)=["\']{re.escape(prop_or_name)}["\'][^>]+content=["\'](.*?)["\']|'
@@ -114,7 +112,6 @@ def parse_opengraph_html(url: str, raw_html: str, fallback_title: str = "") -> P
 
 
 def build_manual_works_from_profile(profile: dict) -> list[PortfolioWork]:
-    """Преобразует статический словарь portfolio_links из профиля в список PortfolioWork."""
     primary_url = resolve_primary_profile_url(profile)
     works: list[PortfolioWork] = []
     for name, raw_val in profile.get("portfolio_links", {}).items():
@@ -135,7 +132,6 @@ def build_manual_works_from_profile(profile: dict) -> list[PortfolioWork]:
 
 
 async def fetch_portfolio_works(profile: dict, timeout: float = 12.0) -> list[PortfolioWork]:
-    """Собирает работы из основной витрины (portfolio_profile), соцсетей и ручного portfolio_links."""
     collected: list[PortfolioWork] = []
     seen_urls: set[str] = set()
 
@@ -187,7 +183,6 @@ def select_relevant_works(
     vacancy_context: str = "",
     limit: int = 3,
 ) -> list[PortfolioWork]:
-    """Ранжирует кейсы и проекты по релевантности к тексту вакансии."""
     if not works:
         return []
     if not vacancy_context.strip():

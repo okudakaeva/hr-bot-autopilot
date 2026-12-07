@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from hr_autopilot.dialog_service import ScreeningSessionManager
 from hr_autopilot.schemas import ScreeningRequest, ScreeningResponse
 
-app = FastAPI(title="HR-Bot Autopilot API", version="0.3.0")
+app = FastAPI(title="HR-Bot Autopilot API", version="0.4.0")
 session_manager = ScreeningSessionManager()
 
 

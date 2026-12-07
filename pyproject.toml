@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hr-bot-autopilot"
-version = "0.3.0"
+version = "0.4.0"
 description = "Stateful LangGraph agent for automated HR screening dialogues"
 readme = "README.md"
 requires-python = ">=3.11"
