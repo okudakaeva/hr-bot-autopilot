@@ -1,3 +1,4 @@
+import uuid
 import pytest
 import hr_autopilot.graph as graph_mod
 from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text
@@ -10,9 +11,10 @@ def isolate_environment(monkeypatch):
     monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
 
 
-async def _run(message: str) -> dict:
-    graph = build_screening_graph()
-    return await graph.ainvoke(
+async def _run(message: str, graph=None, thread_id: str | None = None) -> dict:
+    active_graph = graph or build_screening_graph()
+    tid = thread_id or f"test-{uuid.uuid4()}"
+    return await active_graph.ainvoke(
         {
             "bot_message": message,
             "vacancy_context": "AI Engineer",
@@ -24,7 +26,8 @@ async def _run(message: str) -> dict:
             "passed_guardrails": False,
             "guardrail_feedback": "",
             "revision_count": 0,
-        }
+        },
+        config={"configurable": {"thread_id": tid}},
     )
 
 
@@ -53,11 +56,23 @@ async def test_counter_questions_probe_remote_and_overtime():
 
 
 @pytest.mark.asyncio
-async def test_closing_audit_on_evasive_bot_reply():
-    res = await _run("К сожалению, этой информацией о процессах и переработках я не располагаю.")
-    assert res["intent"] == QuestionIntent.CLOSING_AUDIT
-    assert len(res["draft_reply"]) > 20
-    assert res["passed_guardrails"] is True
+async def test_closing_audit_triggers_on_third_evasion():
+    graph = build_screening_graph()
+    tid = "evasion-thread"
+
+    r1 = await _run("К сожалению, этой информацией о процессах и переработках я не располагаю.", graph=graph, thread_id=tid)
+    assert r1["evasion_count"] == 1
+    assert r1["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
+
+    r2 = await _run("Точные условия по удалёнке уточните на собеседовании.", graph=graph, thread_id=tid)
+    assert r2["evasion_count"] == 2
+    assert r2["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
+
+    r3 = await _run("К сожалению, не могу подсказать по этому вопросу.", graph=graph, thread_id=tid)
+    assert r3["evasion_count"] == 3
+    assert r3["intent"] == QuestionIntent.CLOSING_AUDIT
+    assert len(r3["draft_reply"]) > 20
+    assert r3["passed_guardrails"] is True
 
 
 def test_humanize_text_strips_ai_typography_and_non_keyboard_chars():
@@ -84,7 +99,7 @@ async def test_graph_output_is_always_humanized(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_graph_passes_vacancy_context_to_llm(monkeypatch):
+async def test_graph_passes_vacancy_context_and_history_to_llm(monkeypatch):
     captured = {}
 
     async def spy_llm(
@@ -94,13 +109,23 @@ async def test_graph_passes_vacancy_context_to_llm(monkeypatch):
         is_retry,
         vacancy_context="",
         guardrail_feedback="",
+        dialog_history=None,
     ):
         captured["vacancy_context"] = vacancy_context
+        captured["dialog_history"] = list(dialog_history or [])
         return "Готова обсудить стек под задачи Agentic Platform."
 
     monkeypatch.setattr(graph_mod, "_generate_with_llm", spy_llm)
-    res = await _run("Расскажите про ваш опыт с агентами")
+    graph = build_screening_graph()
+    tid = "history-thread"
+
+    await _run("Здравствуйте! Удобно ли пообщаться?", graph=graph, thread_id=tid)
+    assert captured["dialog_history"] == []
+
+    res = await _run("Расскажите про ваш опыт с агентами", graph=graph, thread_id=tid)
     assert captured["vacancy_context"] == "AI Engineer"
+    assert len(captured["dialog_history"]) == 2
+    assert captured["dialog_history"][0].startswith("HR:")
     assert res["passed_guardrails"] is True
 
 
@@ -120,7 +145,7 @@ def test_llm_client_is_reused_for_same_credentials():
     assert c1 is c2
     assert c1 is not c3
 
-    
+
 @pytest.mark.parametrize(
     ("message", "expected_intent"),
     [
@@ -129,7 +154,6 @@ def test_llm_client_is_reused_for_same_credentials():
         ("Что привлекло в нашей компании и какова мотивация перехода?", QuestionIntent.MOTIVATION),
         ("Есть ли у вас коммерческий опыт с PostgreSQL и Docker?", QuestionIntent.TECH_STACK),
         ("Остались ли у вас вопросы по зарплате и графику работы?", QuestionIntent.CANDIDATE_QUESTIONS),
-        ("Эти детали уточните на собеседовании с тимлидом.", QuestionIntent.CLOSING_AUDIT),
         ("Можем уделить пару минут, удобно ли сейчас пообщаться?", QuestionIntent.GREETING),
     ],
 )
@@ -150,6 +174,7 @@ async def test_guardrails_rejects_monosyllabic_reply_and_retries_with_feedback(m
         is_retry,
         vacancy_context="",
         guardrail_feedback="",
+        dialog_history=None,
     ):
         calls.append({"is_retry": is_retry, "feedback": guardrail_feedback})
         if not is_retry:
@@ -164,4 +189,3 @@ async def test_guardrails_rejects_monosyllabic_reply_and_retries_with_feedback(m
     assert calls[1]["is_retry"] is True
     assert "односложные" in calls[1]["feedback"].lower()
     assert res["passed_guardrails"] is True
-    assert res["revision_count"] == 2

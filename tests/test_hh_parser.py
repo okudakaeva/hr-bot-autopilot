@@ -185,3 +185,29 @@ async def test_session_manager_evicts_expired_and_overflow_cache_entries(monkeyp
     import asyncio
     await asyncio.sleep(0.06)
     assert short_ttl_manager._vacancy_cache.get(99) is None
+    
+@pytest.mark.asyncio
+async def test_session_manager_tracks_dialog_history_and_evasion_per_chat(monkeypatch):
+    async def fake_resolve(msg: str) -> VacancyData | None:
+        return None
+
+    monkeypatch.setattr("hr_autopilot.dialog_service.resolve_vacancy_from_message", fake_resolve)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    manager = ScreeningSessionManager()
+
+    r1 = await manager.process_bot_message("Здравствуйте! Удобно пообщаться?", chat_id=777)
+    assert len(r1["dialog_history"]) == 2
+    assert r1["evasion_count"] == 0
+
+    await manager.process_bot_message("Этой информацией я не располагаю.", chat_id=777)
+    await manager.process_bot_message("Уточните на собеседовании.", chat_id=777)
+    r4 = await manager.process_bot_message("Не могу подсказать.", chat_id=777)
+
+    assert r4["evasion_count"] == 3
+    assert r4["intent"].value == "closing_audit"
+
+    manager.reset_dialog_memory(777)
+    r5 = await manager.process_bot_message("Здравствуйте!", chat_id=777)
+    assert r5["evasion_count"] == 0
+    assert len(r5["dialog_history"]) == 2

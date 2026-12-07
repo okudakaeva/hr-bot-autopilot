@@ -1,6 +1,7 @@
 from collections import OrderedDict
 import random
 import time
+import uuid
 from hr_autopilot.graph import build_screening_graph, load_profile
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.portfolio_loader import fetch_portfolio_works
@@ -101,6 +102,12 @@ class ScreeningSessionManager:
 
         return ""
 
+    def reset_dialog_memory(self, chat_id: int) -> None:
+        """Сбрасывает историю переписки и счётчик уклонений для указанного чата."""
+        thread_id = f"chat:{chat_id}"
+        if hasattr(self.graph.checkpointer, "storage"):
+            self.graph.checkpointer.storage.pop(thread_id, None)
+
     async def process_bot_message(
         self,
         bot_message: str,
@@ -116,6 +123,8 @@ class ScreeningSessionManager:
                 vacancy_context = vac.to_context() if vac else ""
 
         portfolio_works = await self.get_portfolio_works()
+        thread_id = f"chat:{chat_id}" if chat_id is not None else f"stateless:{uuid.uuid4()}"
+        config = {"configurable": {"thread_id": thread_id}}
 
         return await self.graph.ainvoke(
             {
@@ -129,7 +138,8 @@ class ScreeningSessionManager:
                 "passed_guardrails": False,
                 "guardrail_feedback": "",
                 "revision_count": 0,
-            }
+            },
+            config=config,
         )
 
     def invalidate_portfolio_cache(self) -> None:

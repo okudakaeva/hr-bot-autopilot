@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import StateGraph, END
 from hr_autopilot.schemas import AgentState, QuestionIntent
 from hr_autopilot.portfolio_loader import build_manual_works_from_profile, select_relevant_works
@@ -13,6 +14,8 @@ MIN_REPLY_CHARS = 20
 MIN_REPLY_WORDS = 3
 MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
+EVASION_THRESHOLD = 3
+MAX_HISTORY_ENTRIES = 12
 PROFANITY_PATTERN = re.compile(r"\b(ху[йяеи]|пизд|еб[ауио]|бля)", re.IGNORECASE)
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 PROFILE_PATH = DATA_DIR / "candidate_profile.json"
@@ -22,15 +25,12 @@ EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 KEYBOARD_WHITELIST = re.compile(
     r"[^А-Яа-яЁёA-Za-z0-9\s.,!?;:\-()\"'/@#%&*+=_<>[\]{}|\\~^$№]"
 )
+EVASION_PATTERN = re.compile(
+    r"(не\s+располага|нет\s+информаци|не\s+могу\s+подсказать|"
+    r"обсуждается\s+на\s+интервью|уточните\s+на\s+собеседовани|передам\s+рекрутеру)",
+    re.IGNORECASE,
+)
 INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
-    (
-        QuestionIntent.CLOSING_AUDIT,
-        re.compile(
-            r"(не\s+располага|нет\s+информаци|не\s+могу\s+подсказать|"
-            r"обсуждается\s+на\s+интервью|уточните\s+на\s+собеседовани|передам\s+рекрутеру)",
-            re.IGNORECASE,
-        ),
-    ),
     (
         QuestionIntent.CANDIDATE_QUESTIONS,
         re.compile(
@@ -109,6 +109,7 @@ async def _generate_with_llm(
     is_retry: bool,
     vacancy_context: str = "",
     guardrail_feedback: str = "",
+    dialog_history: list[str] | None = None,
 ) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
@@ -120,8 +121,17 @@ async def _generate_with_llm(
         retry_hint = f" ВНИМАНИЕ (повторная генерация): {reason}"
 
     vac_block = f"Данные вакансии с hh.ru:\n{vacancy_context}\n\n" if vacancy_context else ""
+    history_block = ""
+    if dialog_history:
+        recent = "\n".join(dialog_history[-6:])
+        history_block = (
+            f"История предыдущих реплик в этом чате (не повторяй дословно уже озвученные аргументы и проекты):\n"
+            f"{recent}\n\n"
+        )
+
     user_prompt = (
         f"{vac_block}"
+        f"{history_block}"
         f"Вопрос HR-бота: {bot_message}\n"
         f"Подтверждённые факты кандидата: {json.dumps(facts, ensure_ascii=False)}\n"
         f"Сформулируй ответ кандидата.{retry_hint}"
@@ -145,23 +155,31 @@ async def _generate_with_llm(
 def classify_node(state: AgentState) -> dict:
     text = state["bot_message"]
     text_lower = text.lower()
+    evasion_count = state.get("evasion_count", 0)
+
+    if EVASION_PATTERN.search(text):
+        new_evasion = evasion_count + 1
+        if new_evasion >= EVASION_THRESHOLD:
+            return {"intent": QuestionIntent.CLOSING_AUDIT, "evasion_count": new_evasion}
+        return {"intent": QuestionIntent.CANDIDATE_QUESTIONS, "evasion_count": new_evasion}
 
     for intent, pattern in INTENT_PATTERNS:
         if pattern.search(text):
-            return {"intent": intent}
+            return {"intent": intent, "evasion_count": evasion_count}
 
     core_stack = state.get("profile", {}).get("core_stack", [])
     for tech in core_stack:
         clean_tech = re.sub(r"\s*\([^)]*\)", "", tech).strip().lower()
         if len(clean_tech) >= 2 and re.search(rf"(?<!\w){re.escape(clean_tech)}(?!\w)", text_lower):
-            return {"intent": QuestionIntent.TECH_STACK}
+            return {"intent": QuestionIntent.TECH_STACK, "evasion_count": evasion_count}
 
-    return {"intent": QuestionIntent.UNKNOWN}
+    return {"intent": QuestionIntent.UNKNOWN, "evasion_count": evasion_count}
 
 
 def retrieve_node(state: AgentState) -> dict:
     profile = state["profile"]
     intent = state["intent"]
+    evasion_count = state.get("evasion_count", 0)
     portfolio_url = profile.get("portfolio_profile", "")
 
     works = state.get("portfolio_works") or build_manual_works_from_profile(profile)
@@ -172,6 +190,14 @@ def retrieve_node(state: AgentState) -> dict:
     ]
     if not work_facts and portfolio_url:
         work_facts = [f"Портфолио: {portfolio_url}"]
+
+    probe_facts = list(profile["red_flags_to_probe"])
+    if evasion_count > 0:
+        probe_facts.insert(
+            0,
+            f"HR-бот уклонился от прямого ответа (попытка {evasion_count} из {EVASION_THRESHOLD}). "
+            "Зафиксируй отсутствие конкретики и мягко переуточни критичные условия.",
+        )
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile["work_format"]],
@@ -184,7 +210,7 @@ def retrieve_node(state: AgentState) -> dict:
             *profile["key_achievements"][:2],
             *work_facts,
         ],
-        QuestionIntent.CANDIDATE_QUESTIONS: profile["red_flags_to_probe"],
+        QuestionIntent.CANDIDATE_QUESTIONS: probe_facts,
         QuestionIntent.CLOSING_AUDIT: profile["red_flags_to_probe"],
         QuestionIntent.UNKNOWN: [profile["work_format"], *profile["key_achievements"][:1], *work_facts[:2]],
     }
@@ -242,6 +268,7 @@ async def draft_node(state: AgentState) -> dict:
             is_retry=rev > 0,
             vacancy_context=state.get("vacancy_context", ""),
             guardrail_feedback=state.get("guardrail_feedback", ""),
+            dialog_history=state.get("dialog_history", []),
         )
     except Exception as exc:
         print(f"[LLM ERROR]: {type(exc).__name__}: {exc}")
@@ -294,18 +321,30 @@ def guardrails_node(state: AgentState) -> dict:
     return {"passed_guardrails": True, "guardrail_feedback": ""}
 
 
+def commit_turn_node(state: AgentState) -> dict:
+    history = list(state.get("dialog_history", []))
+    history.append(f"HR: {state['bot_message'].strip()}")
+    history.append(f"Кандидат: {state['draft_reply'].strip()}")
+    return {
+        "dialog_history": history[-MAX_HISTORY_ENTRIES:],
+        "revision_count": 0,
+        "guardrail_feedback": "",
+    }
+
+
 def should_retry(state: AgentState) -> str:
     if state["passed_guardrails"] or state["revision_count"] >= MAX_REVISIONS:
-        return "finish"
+        return "commit"
     return "revise"
 
 
-def build_screening_graph():
+def build_screening_graph(checkpointer=None):
     workflow = StateGraph(AgentState)
     workflow.add_node("classify", classify_node)
     workflow.add_node("retrieve", retrieve_node)
     workflow.add_node("draft", draft_node)
     workflow.add_node("guardrails", guardrails_node)
+    workflow.add_node("commit", commit_turn_node)
 
     workflow.set_entry_point("classify")
     workflow.add_edge("classify", "retrieve")
@@ -314,6 +353,7 @@ def build_screening_graph():
     workflow.add_conditional_edges(
         "guardrails",
         should_retry,
-        {"revise": "draft", "finish": END},
+        {"revise": "draft", "commit": "commit"},
     )
-    return workflow.compile()
+    workflow.add_edge("commit", END)
+    return workflow.compile(checkpointer=checkpointer or MemorySaver())

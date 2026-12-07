@@ -29,6 +29,7 @@ def test_screen_endpoint_uses_llm_when_available(monkeypatch, isolated_templates
         is_retry: bool,
         vacancy_context: str = "",
         guardrail_feedback: str = "",
+        dialog_history: list[str] | None = None,
     ) -> str:
         assert "Python" in bot_message or len(facts) > 0
         assert "Senior AI Engineer" in vacancy_context
