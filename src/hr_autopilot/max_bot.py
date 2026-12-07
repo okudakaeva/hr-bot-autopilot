@@ -6,20 +6,32 @@ from hr_autopilot.dialog_service import ScreeningSessionManager, estimate_human_
 
 load_dotenv()
 
-MAX_BOT_TOKEN = os.environ["MAX_BOT_TOKEN"]
-MAX_API_BASE = os.getenv("MAX_API_BASE", "https://platform-api2.max.ru")
+MAX_API_BASE = os.getenv("MAX_API_BASE", "https://max.ru")
 
 session_manager = ScreeningSessionManager()
 
 
-async def _simulate_human_typing(client: httpx.AsyncClient, chat_id: int, duration: float) -> None:
+def _resolve_ssl_verify() -> bool | str:
+    """Возвращает путь к кастомному CA-сертификату (например, Минцифры) или True для системного хранилища."""
+    ca_bundle = os.getenv("MAX_SSL_CA_BUNDLE", "").strip()
+    if ca_bundle:
+        return ca_bundle
+    return True
+
+
+async def _simulate_human_typing(
+    client: httpx.AsyncClient,
+    token: str,
+    chat_id: int,
+    duration: float,
+) -> None:
     remaining = duration
     while remaining > 0:
         chunk = min(4.5, remaining)
         try:
             await client.post(
                 f"{MAX_API_BASE}/chats/{chat_id}/actions",
-                headers={"Authorization": MAX_BOT_TOKEN},
+                headers={"Authorization": token},
                 json={"action": "typing_on"},
             )
         except Exception:
@@ -28,7 +40,7 @@ async def _simulate_human_typing(client: httpx.AsyncClient, chat_id: int, durati
         remaining -= chunk
 
 
-async def _process_update(client: httpx.AsyncClient, update: dict) -> None:
+async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -> None:
     if update.get("update_type") != "message_created":
         return
 
@@ -46,19 +58,20 @@ async def _process_update(client: httpx.AsyncClient, update: dict) -> None:
 
     read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
     await asyncio.sleep(read_delay)
-    await _simulate_human_typing(client, chat_id, typing_delay)
+    await _simulate_human_typing(client, token, chat_id, typing_delay)
 
     await client.post(
         f"{MAX_API_BASE}/messages",
-        headers={"Authorization": MAX_BOT_TOKEN},
+        headers={"Authorization": token},
         params={"chat_id": chat_id},
         json={"text": reply},
     )
 
 
 async def run_max_polling() -> None:
+    token = os.environ["MAX_BOT_TOKEN"]
     marker: int | None = None
-    async with httpx.AsyncClient(timeout=40.0, verify=False) as client:
+    async with httpx.AsyncClient(timeout=40.0, verify=_resolve_ssl_verify()) as client:
         while True:
             try:
                 params: dict[str, int | str] = {"types": "message_created", "timeout": 30}
@@ -67,7 +80,7 @@ async def run_max_polling() -> None:
 
                 resp = await client.get(
                     f"{MAX_API_BASE}/updates",
-                    headers={"Authorization": MAX_BOT_TOKEN},
+                    headers={"Authorization": token},
                     params=params,
                 )
                 resp.raise_for_status()
@@ -75,7 +88,7 @@ async def run_max_polling() -> None:
 
                 marker = payload.get("marker", marker)
                 for upd in payload.get("updates", []):
-                    asyncio.create_task(_process_update(client, upd))
+                    asyncio.create_task(_process_update(client, token, upd))
             except Exception as exc:
                 print(f"[MAX POLLING ERROR]: {type(exc).__name__}: {exc}")
                 await asyncio.sleep(3.0)
