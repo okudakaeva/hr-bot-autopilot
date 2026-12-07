@@ -5,7 +5,7 @@
 
 data/candidate_profile.json
 data/prompts.json
-todo.txt
+*.txt
 
 .venv/
 venv/
@@ -35,4 +35,3 @@ Thumbs.db:encryptable
 ehthumbs.db
 ehthumbs_vista.db
 desktop.ini
-

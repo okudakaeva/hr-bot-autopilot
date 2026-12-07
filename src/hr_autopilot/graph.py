@@ -25,6 +25,11 @@ EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 KEYBOARD_WHITELIST = re.compile(
     r"[^А-Яа-яЁёA-Za-z0-9\s.,!?;:\-()\"'/@#%&*+=_<>[\]{}|\\~^$№]"
 )
+IGNORE_PATTERN = re.compile(
+    r"(пока\s+можно\s+ничего\s+не\s+писать|поделились\s+контактом|"
+    r"не\s+нашли\s+откликов|диалог\s+по\s+вакансии\s+завершился)",
+    re.IGNORECASE,
+)
 EVASION_PATTERN = re.compile(
     r"(не\s+располага|нет\s+информаци|не\s+могу\s+подсказать|"
     r"обсуждается\s+на\s+интервью|уточните\s+на\s+собеседовани|передам\s+рекрутеру)",
@@ -40,13 +45,6 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        QuestionIntent.SALARY,
-        re.compile(
-            r"(зарплат|заработн|оплат|доход|ожидан|вилк|финанс|компенсац|вознагражден|оклад|net|gross)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
         QuestionIntent.FORMAL_CHECK,
         re.compile(
             r"(диплом|образован|вуз|университет|бакалавр|магистр|специалитет|академ|гражданств|оформлени|тк\s+рф)",
@@ -57,7 +55,14 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
         QuestionIntent.MOTIVATION,
         re.compile(
             r"(почему\s+рассматрива|чем\s+заинтересовал|мотивац|почему\s+именно\s+мы|"
-            r"причин[аы]\s+поиска|что\s+привлекло)",
+            r"причин[аы]\s+поиска|что\s+привлекло|как\s+вы\s+относит|вне\s+классической)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        QuestionIntent.SALARY,
+        re.compile(
+            r"(?<!\w)(зарплат|заработн|оплат|доход|ожидан|вилк|финанс|компенсац|вознагражден|оклад|net|gross)",
             re.IGNORECASE,
         ),
     ),
@@ -65,7 +70,8 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
         QuestionIntent.TECH_STACK,
         re.compile(
             r"(опыт|стек|архитектур|коммерческ|разработ|проектирован|бэкенд|фронтенд|"
-            r"инструмент|фреймворк|баз[аы]\s+данных|продакшн|prod)",
+            r"инструмент|фреймворк|баз[аы]\s+данных|продакшн|prod|"
+            r"gpt|llm|llama|mistral|kandinsky|gigachat|нейросет|модел|промпт|prompt|агент|rag|mlops|mlflow|kubeflow|docker|контейнер)",
             re.IGNORECASE,
         ),
     ),
@@ -157,6 +163,9 @@ def classify_node(state: AgentState) -> dict:
     text_lower = text.lower()
     evasion_count = state.get("evasion_count", 0)
 
+    if IGNORE_PATTERN.search(text):
+        return {"intent": QuestionIntent.IGNORE, "evasion_count": evasion_count}
+
     if EVASION_PATTERN.search(text):
         new_evasion = evasion_count + 1
         if new_evasion >= EVASION_THRESHOLD:
@@ -179,25 +188,44 @@ def classify_node(state: AgentState) -> dict:
 def retrieve_node(state: AgentState) -> dict:
     profile = state["profile"]
     intent = state["intent"]
+    if intent == QuestionIntent.IGNORE:
+        return {"context_facts": []}
+
     evasion_count = state.get("evasion_count", 0)
     portfolio_url = profile.get("portfolio_profile", "")
+    history_blob = "\n".join(state.get("dialog_history", []))
 
     works = state.get("portfolio_works") or build_manual_works_from_profile(profile)
     relevant_works = select_relevant_works(works, vacancy_context=state.get("vacancy_context", ""), limit=3)
-    work_facts = [
-        w.to_fact(include_details=(idx < 2))
-        for idx, w in enumerate(relevant_works)
-    ]
-    if not work_facts and portfolio_url:
+
+    work_facts: list[str] = []
+    for idx, w in enumerate(relevant_works):
+        raw_fact = w.to_fact(include_details=(idx < 2))
+        if w.url and w.url in history_blob:
+            raw_fact = raw_fact.replace(f" ({w.url})", "")
+        work_facts.append(raw_fact)
+
+    if not work_facts and portfolio_url and portfolio_url not in history_blob:
         work_facts = [f"Портфолио: {portfolio_url}"]
 
     probe_facts = list(profile["red_flags_to_probe"])
-    if evasion_count > 0:
+    if intent == QuestionIntent.CANDIDATE_QUESTIONS and evasion_count == 0:
+        probe_facts.insert(
+            0,
+            "Это первый запрос встречных вопросов от бота. Задай 2 конкретных, вежливых вопроса по пунктам ниже — НЕ прощайся и НЕ закрывай диалог.",
+        )
+    elif evasion_count > 0:
         probe_facts.insert(
             0,
             f"HR-бот уклонился от прямого ответа (попытка {evasion_count} из {EVASION_THRESHOLD}). "
             "Зафиксируй отсутствие конкретики и мягко переуточни критичные условия.",
         )
+
+    tech_grounding_hint = (
+        "Отвечай уверенно, опираясь на подтверждённый стек и архитектурные паттерны из профиля "
+        "(детерминированные графы состояний, контракты данных, изоляция модулей, CI/CD). "
+        "Если спрашивают про узкий инструмент, которого нет в списке, честно обозначь это и переведи фокус на смежный архитектурный опыт."
+    )
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile["work_format"]],
@@ -205,14 +233,20 @@ def retrieve_node(state: AgentState) -> dict:
         QuestionIntent.MOTIVATION: [*profile["key_achievements"][:2], *work_facts[:2]],
         QuestionIntent.FORMAL_CHECK: [profile["education"], *work_facts[:1]],
         QuestionIntent.TECH_STACK: [
+            tech_grounding_hint,
             f"Опыт: {profile['experience_years']}+ лет",
-            f"Стек: {', '.join(profile['core_stack'][:8])}",
-            *profile["key_achievements"][:2],
+            f"Стек: {', '.join(profile['core_stack'][:15])}",
+            *profile["key_achievements"][:3],
             *work_facts,
         ],
         QuestionIntent.CANDIDATE_QUESTIONS: probe_facts,
         QuestionIntent.CLOSING_AUDIT: profile["red_flags_to_probe"],
-        QuestionIntent.UNKNOWN: [profile["work_format"], *profile["key_achievements"][:1], *work_facts[:2]],
+        QuestionIntent.UNKNOWN: [
+            tech_grounding_hint,
+            profile["work_format"],
+            *profile["key_achievements"][:2],
+            *work_facts[:2],
+        ],
     }
 
     return {"context_facts": facts_map.get(intent, [])}
@@ -253,9 +287,12 @@ def _humanize_text(text: str) -> str:
 
 
 async def draft_node(state: AgentState) -> dict:
+    intent = state["intent"]
+    if intent == QuestionIntent.IGNORE:
+        return {"draft_reply": "", "revision_count": 0}
+
     prompts = load_prompts()
     profile = state["profile"]
-    intent = state["intent"]
     facts = state["context_facts"]
     rev = state.get("revision_count", 0)
 
@@ -291,6 +328,9 @@ async def draft_node(state: AgentState) -> dict:
 
 
 def guardrails_node(state: AgentState) -> dict:
+    if state["intent"] == QuestionIntent.IGNORE:
+        return {"passed_guardrails": True, "guardrail_feedback": ""}
+
     reply = state["draft_reply"].strip()
     words = [w for w in re.split(r"\s+", reply) if w]
 
@@ -322,6 +362,9 @@ def guardrails_node(state: AgentState) -> dict:
 
 
 def commit_turn_node(state: AgentState) -> dict:
+    if state["intent"] == QuestionIntent.IGNORE:
+        return {"revision_count": 0, "guardrail_feedback": ""}
+
     history = list(state.get("dialog_history", []))
     history.append(f"HR: {state['bot_message'].strip()}")
     history.append(f"Кандидат: {state['draft_reply'].strip()}")

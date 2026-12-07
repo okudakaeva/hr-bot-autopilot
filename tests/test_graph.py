@@ -152,7 +152,9 @@ def test_llm_client_is_reused_for_same_credentials():
         ("Какие у вас финансовые ожидания по компенсации?", QuestionIntent.SALARY),
         ("Расскажите про ваш образовательный бэкграунд и бакалавриат.", QuestionIntent.FORMAL_CHECK),
         ("Что привлекло в нашей компании и какова мотивация перехода?", QuestionIntent.MOTIVATION),
+        ("Как вы относитесь к работе в структуре крупного бизнеса с нефинансовыми задачами?", QuestionIntent.MOTIVATION),
         ("Есть ли у вас коммерческий опыт с PostgreSQL и Docker?", QuestionIntent.TECH_STACK),
+        ("Работали ли вы руками с актуальными моделями — GPT-family, LLaMA/Mistral, Kandinsky?", QuestionIntent.TECH_STACK),
         ("Остались ли у вас вопросы по зарплате и графику работы?", QuestionIntent.CANDIDATE_QUESTIONS),
         ("Можем уделить пару минут, удобно ли сейчас пообщаться?", QuestionIntent.GREETING),
     ],
@@ -161,6 +163,18 @@ def test_llm_client_is_reused_for_same_credentials():
 async def test_classify_node_handles_synonyms_and_profile_stack(message, expected_intent):
     res = await _run(message)
     assert res["intent"] == expected_intent
+
+
+@pytest.mark.asyncio
+async def test_ignore_intent_returns_empty_reply_for_service_notices():
+    res = await _run("Спасибо, что поделились контактом! Пока можно ничего не писать 🙂")
+    assert res["intent"] == QuestionIntent.IGNORE
+    assert res["draft_reply"] == ""
+    assert res["passed_guardrails"] is True
+
+    closed = await _run("Диалог по вакансии завершился, ваш отклик уже у рекрутера.")
+    assert closed["intent"] == QuestionIntent.IGNORE
+    assert closed["draft_reply"] == ""
 
 
 @pytest.mark.asyncio
