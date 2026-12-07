@@ -17,6 +17,7 @@ async def _run(message: str) -> dict:
             "bot_message": message,
             "vacancy_context": "AI Engineer",
             "profile": load_profile(),
+            "portfolio_works": [],
             "intent": QuestionIntent.UNKNOWN,
             "context_facts": [],
             "draft_reply": "",

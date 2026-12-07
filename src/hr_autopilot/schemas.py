@@ -14,6 +14,22 @@ class QuestionIntent(str, Enum):
     UNKNOWN = "unknown"
 
 
+class PortfolioWork(BaseModel):
+    title: str
+    url: str
+    summary: str = ""
+    tags: list[str] = Field(default_factory=list)
+    source: str = "manual"
+
+    def to_fact(self) -> str:
+        parts = [f"Проект/кейс {self.title} ({self.url})"]
+        if self.tags:
+            parts.append(f"[{', '.join(self.tags)}]")
+        if self.summary:
+            parts.append(f"- {self.summary}")
+        return " ".join(parts)
+
+
 class ScreeningRequest(BaseModel):
     bot_message: str = Field(..., min_length=1, description="Входящее сообщение от HR-бота")
     vacancy_context: str = Field(default="", description="Текст или ключевые тезисы вакансии")
@@ -30,6 +46,7 @@ class AgentState(TypedDict):
     bot_message: str
     vacancy_context: str
     profile: dict
+    portfolio_works: list[PortfolioWork]
     intent: QuestionIntent
     context_facts: list[str]
     draft_reply: str

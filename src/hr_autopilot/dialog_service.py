@@ -3,6 +3,7 @@ import random
 import time
 from hr_autopilot.graph import build_screening_graph, load_profile
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
+from hr_autopilot.portfolio_loader import fetch_portfolio_works
 from hr_autopilot.schemas import QuestionIntent
 
 MIN_CPS = 5.5
@@ -68,6 +69,15 @@ class ScreeningSessionManager:
         self.max_lookup_attempts = max_lookup_attempts
         self._vacancy_cache = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
         self._lookup_attempts = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
+        self._portfolio_cache = _BoundedTTLCache(maxsize=4, ttl_seconds=cache_ttl_seconds)
+
+    async def get_portfolio_works(self) -> list:
+        cached = self._portfolio_cache.get(0)
+        if cached is not None:
+            return cached
+        works = await fetch_portfolio_works(self.profile)
+        self._portfolio_cache[0] = works
+        return works
 
     async def get_vacancy_context(self, chat_id: int, message_text: str) -> str:
         cached = self._vacancy_cache.get(chat_id)
@@ -100,11 +110,14 @@ class ScreeningSessionManager:
                 vac = await resolve_vacancy_from_message(bot_message)
                 vacancy_context = vac.to_context() if vac else ""
 
+        portfolio_works = await self.get_portfolio_works()
+
         return await self.graph.ainvoke(
             {
                 "bot_message": bot_message,
                 "vacancy_context": vacancy_context,
                 "profile": self.profile,
+                "portfolio_works": portfolio_works,
                 "intent": QuestionIntent.UNKNOWN,
                 "context_facts": [],
                 "draft_reply": "",

@@ -4,7 +4,7 @@
   "work_format": "Только удалённый формат работы (ТК РФ)",
   "salary_expectation_net": "300 000 – 350 000 руб. на руки",
   "education": "Высшее техническое / подтверждено коммерческим опытом разработки",
-  "github_profile": "https://github.com",
+  "portfolio_profile": "https://github.com",
   "portfolio_links": {
     "hr-bot-autopilot": "https://github.com (LangGraph, Pydantic v2, FastAPI, GigaChat API)"
   },

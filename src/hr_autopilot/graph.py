@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from openai import AsyncOpenAI
 from langgraph.graph import StateGraph, END
 from hr_autopilot.schemas import AgentState, QuestionIntent
+from hr_autopilot.portfolio_loader import build_manual_works_from_profile, select_relevant_works
 
 MIN_REPLY_CHARS = 20
 MIN_REPLY_WORDS = 3
@@ -161,22 +162,28 @@ def classify_node(state: AgentState) -> dict:
 def retrieve_node(state: AgentState) -> dict:
     profile = state["profile"]
     intent = state["intent"]
-    links = [f"{name}: {url}" for name, url in profile.get("portfolio_links", {}).items()]
+    portfolio_url = profile.get("portfolio_profile", "")
+
+    works = state.get("portfolio_works") or build_manual_works_from_profile(profile)
+    relevant_works = select_relevant_works(works, vacancy_context=state.get("vacancy_context", ""), limit=3)
+    work_facts = [w.to_fact() for w in relevant_works]
+    if not work_facts and portfolio_url:
+        work_facts = [f"Портфолио: {portfolio_url}"]
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile["work_format"]],
         QuestionIntent.SALARY: [profile["salary_expectation_net"], profile["work_format"]],
-        QuestionIntent.MOTIVATION: [*profile["key_achievements"][:2], *links[:2]],
-        QuestionIntent.FORMAL_CHECK: [profile["education"], f"GitHub: {profile['github_profile']}"],
+        QuestionIntent.MOTIVATION: [*profile["key_achievements"][:2], *work_facts[:2]],
+        QuestionIntent.FORMAL_CHECK: [profile["education"], *work_facts[:1]],
         QuestionIntent.TECH_STACK: [
             f"Опыт: {profile['experience_years']}+ лет",
             f"Стек: {', '.join(profile['core_stack'][:8])}",
             *profile["key_achievements"][:2],
-            *links,
+            *work_facts,
         ],
         QuestionIntent.CANDIDATE_QUESTIONS: profile["red_flags_to_probe"],
         QuestionIntent.CLOSING_AUDIT: profile["red_flags_to_probe"],
-        QuestionIntent.UNKNOWN: [profile["work_format"], *profile["key_achievements"][:1], *links[:2]],
+        QuestionIntent.UNKNOWN: [profile["work_format"], *profile["key_achievements"][:1], *work_facts[:2]],
     }
 
     return {"context_facts": facts_map.get(intent, [])}
@@ -246,7 +253,7 @@ async def draft_node(state: AgentState) -> dict:
         salary_expectation_net=profile.get("salary_expectation_net", ""),
         education=profile.get("education", ""),
         experience_years=profile.get("experience_years", ""),
-        github_profile=profile.get("github_profile", ""),
+        portfolio_profile=profile.get("portfolio_profile", ""),
         core_stack=", ".join(profile.get("core_stack", [])[:8]),
         top_achievements="; ".join(profile.get("key_achievements", [])[:2]),
     )

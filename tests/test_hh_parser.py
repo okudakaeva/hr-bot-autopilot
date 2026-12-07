@@ -11,6 +11,20 @@ from hr_autopilot.hh_parser import (
     resolve_vacancy_from_message,
 )
 
+@pytest.fixture(autouse=True)
+def isolate_templates(monkeypatch):
+    import hr_autopilot.graph as graph_mod
+    import hr_autopilot.dialog_service as ds_mod
+
+    monkeypatch.setattr(graph_mod, "PROFILE_PATH", graph_mod.EXAMPLE_PROFILE_PATH)
+    monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
+    monkeypatch.setattr(ds_mod, "load_profile", lambda: graph_mod.load_profile(graph_mod.EXAMPLE_PROFILE_PATH))
+
+    async def fake_fetch_portfolio(profile: dict) -> list:
+        return []
+
+    monkeypatch.setattr(ds_mod, "fetch_portfolio_works", fake_fetch_portfolio)
+
 
 def _wrap_initial_state(payload: dict) -> str:
     escaped = html_lib.escape(json.dumps(payload, ensure_ascii=False))
@@ -141,6 +155,7 @@ def test_estimate_human_delays_bounds():
     read_d, type_d = estimate_human_delays(question_len=120, reply_len=180)
     assert 1.8 <= read_d <= 7.5
     assert 2.5 <= type_d <= 28.0
+
 
 @pytest.mark.asyncio
 async def test_session_manager_evicts_expired_and_overflow_cache_entries(monkeypatch):
