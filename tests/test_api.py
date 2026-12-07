@@ -11,6 +11,12 @@ client = TestClient(app)
 def isolated_templates(monkeypatch):
     monkeypatch.setattr(graph_mod, "PROFILE_PATH", graph_mod.EXAMPLE_PROFILE_PATH)
     monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
+    monkeypatch.setattr(app.state, "skip_net", True, raising=False)
+
+    async def fake_works(force_refresh: bool = False):
+        return []
+
+    monkeypatch.setattr("hr_autopilot.api.session_manager.get_portfolio_works", fake_works)
 
 
 def test_screen_endpoint_uses_llm_when_available(monkeypatch, isolated_templates):
