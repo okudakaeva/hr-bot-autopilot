@@ -1,14 +1,43 @@
+# Environments & Secrets
 .env
 .env*
 !.env.example
-.venv/
-__pycache__/
-*.egg-info/
-.pytest_cache/
-.idea/
-.vscode/
 *.session*
+
+# Personal Data & Local Backlog
 data/candidate_profile.json
 data/prompts.json
 todo.txt
+
+# Python & Testing
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local Databases & Logs
+*.db
+*.sqlite*
+*.log
+logs/
+
+# IDEs & OS
+.idea/
+.vscode/
 .DS_Store
+**/.DS_Store
+._*
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+desktop.ini
+
