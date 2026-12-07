@@ -263,3 +263,29 @@ uvicorn hr_autopilot.api:app --reload
     assert "детерминированный граф состояний" in focused
     assert "Скрижали" not in focused
     assert "Установка" not in focused
+
+def test_extract_readable_html_text_strips_navigation_and_boilerplate():
+    dirty_html = """
+    <html>
+      <head><title>Portfolio</title></head>
+      <body>
+        <header><nav><a href="/login">Войти</a><a href="/reg">Регистрация</a></nav></header>
+        <main>
+          <h1>Архитектор сложных веб-приложений и AI-агентов</h1>
+          <p>Проектирование модульных фронтенд-систем на TypeScript и детерминированных графов на Python.</p>
+          <p>Проектирование модульных фронтенд-систем на TypeScript и детерминированных графов на Python.</p>
+        </main>
+        <footer>
+          <p>Политика конфиденциальности и использование cookie</p>
+          <p>© 2026 Все права защищены</p>
+        </footer>
+      </body>
+    </html>
+    """
+    cleaned = extract_readable_html_text(dirty_html)
+
+    assert "Архитектор сложных веб-приложений" in cleaned
+    assert cleaned.count("Проектирование модульных фронтенд-систем") == 1
+    assert "Войти" not in cleaned
+    assert "cookie" not in cleaned.lower()
+    assert "Все права защищены" not in cleaned

@@ -9,6 +9,11 @@ NOISE_SECTION_PATTERN = re.compile(
     r"(установк|install|запуск|quickstart|лицензи|license|структур[аы]\s+проект|скрижал|боевой\s+лог|contributing)",
     re.IGNORECASE,
 )
+HTML_BOILERPLATE_PATTERN = re.compile(
+    r"^(?:войти|регистрация|зарегистрироваться|подписаться|cookie|cookies|"
+    r"политика\s+конфиденциальности|согласие\s+на\s+обработку|все\s+права\s+защищены|©\s*\d{4})",
+    re.IGNORECASE,
+)
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -88,7 +93,7 @@ def extract_relevant_doc_sections(
 
 def extract_readable_html_text(raw_html: str) -> str:
     cleaned = re.sub(
-        r"<(script|style|noscript|svg|head)[^>]*>.*?</\1>",
+        r"<(script|style|noscript|svg|head|nav|header|footer|aside|form|button|iframe|canvas)[^>]*>.*?</\1>",
         " ",
         raw_html,
         flags=re.S | re.I,
@@ -96,8 +101,23 @@ def extract_readable_html_text(raw_html: str) -> str:
     cleaned = re.sub(r"<!--.*?-->", " ", cleaned, flags=re.S)
     cleaned = re.sub(r"<[^>]+>", "\n", cleaned)
     cleaned = html_lib.unescape(cleaned)
-    lines = [re.sub(r"[ \t]{2,}", " ", line).strip() for line in cleaned.splitlines()]
-    lines = [line for line in lines if len(line) > 1]
+
+    seen: set[str] = set()
+    lines: list[str] = []
+    for raw_line in cleaned.splitlines():
+        line = re.sub(r"[ \t]{2,}", " ", raw_line).strip()
+        if len(line) < 12:
+            continue
+        if not re.search(r"[А-Яа-яЁёA-Za-z]{3,}", line):
+            continue
+        if HTML_BOILERPLATE_PATTERN.search(line):
+            continue
+        norm = line.lower()
+        if norm in seen:
+            continue
+        seen.add(norm)
+        lines.append(line)
+
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
