@@ -19,6 +19,61 @@ EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 KEYBOARD_WHITELIST = re.compile(
     r"[^А-Яа-яЁёA-Za-z0-9\s.,!?;:\-()\"'/@#%&*+=_<>[\]{}|\\~^$№]"
 )
+INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
+    (
+        QuestionIntent.CLOSING_AUDIT,
+        re.compile(
+            r"(не\s+располага|нет\s+информаци|не\s+могу\s+подсказать|"
+            r"обсуждается\s+на\s+интервью|уточните\s+на\s+собеседовани|передам\s+рекрутеру)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        QuestionIntent.CANDIDATE_QUESTIONS,
+        re.compile(
+            r"(остались\s+ли\s+у\s+вас|вопросы\s+ко\s+мне|ваши\s+вопросы|"
+            r"что\s+бы\s+вы\s+хотели\s+узнать|есть\s+ли\s+вопросы)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        QuestionIntent.SALARY,
+        re.compile(
+            r"(зарплат|заработн|оплат|доход|ожидан|вилк|финанс|компенсац|вознагражден|оклад|net|gross)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        QuestionIntent.FORMAL_CHECK,
+        re.compile(
+            r"(диплом|образован|вуз|университет|бакалавр|магистр|специалитет|академ|гражданств|оформлени|тк\s+рф)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        QuestionIntent.MOTIVATION,
+        re.compile(
+            r"(почему\s+рассматрива|чем\s+заинтересовал|мотивац|почему\s+именно\s+мы|"
+            r"причин[аы]\s+поиска|что\s+привлекло)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        QuestionIntent.TECH_STACK,
+        re.compile(
+            r"(опыт|стек|архитектур|коммерческ|разработ|проектирован|бэкенд|фронтенд|"
+            r"инструмент|фреймворк|баз[аы]\s+данных|продакшн|prod)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        QuestionIntent.GREETING,
+        re.compile(
+            r"(удобно\s+ли|готовы\s+ответить|начн[её]м|пообщаться|пару\s+вопросов|уделить\s+время)",
+            re.IGNORECASE,
+        ),
+    ),
+)
 
 load_dotenv()
 
@@ -80,26 +135,21 @@ async def _generate_with_llm(
 
 
 def classify_node(state: AgentState) -> dict:
-    text = state["bot_message"].lower()
+    text = state["bot_message"]
+    text_lower = text.lower()
 
-    if any(k in text for k in ("удобно ли", "готовы ответить", "начнём")):
-        intent = QuestionIntent.GREETING
-    elif any(k in text for k in ("зарплат", "заработн", "оплат", "доход", "ожидан", "вилка")):
-        intent = QuestionIntent.SALARY
-    elif any(k in text for k in ("почему рассматриваете", "чем заинтересовала", "мотивац")):
-        intent = QuestionIntent.MOTIVATION
-    elif any(k in text for k in ("диплом", "образован", "вуз", "университет")):
-        intent = QuestionIntent.FORMAL_CHECK
-    elif any(k in text for k in ("остались ли у вас", "вопросы ко мне", "ваши вопросы")):
-        intent = QuestionIntent.CANDIDATE_QUESTIONS
-    elif any(k in text for k in ("опыт", "стек", "python", "архитектур", "llm", "fastapi", "rag")):
-        intent = QuestionIntent.TECH_STACK
-    elif any(k in text for k in ("не располагаю", "нет информации", "не могу подсказать", "обсуждается на интервью")):
-        intent = QuestionIntent.CLOSING_AUDIT
-    else:
-        intent = QuestionIntent.UNKNOWN
+    for intent, pattern in INTENT_PATTERNS:
+        if pattern.search(text):
+            return {"intent": intent}
 
-    return {"intent": intent}
+    # Динамическая проверка упоминания технологий из профиля кандидата
+    core_stack = state.get("profile", {}).get("core_stack", [])
+    for tech in core_stack:
+        clean_tech = re.sub(r"\s*\([^)]*\)", "", tech).strip().lower()
+        if len(clean_tech) >= 2 and re.search(rf"(?<!\w){re.escape(clean_tech)}(?!\w)", text_lower):
+            return {"intent": QuestionIntent.TECH_STACK}
+
+    return {"intent": QuestionIntent.UNKNOWN}
 
 
 def retrieve_node(state: AgentState) -> dict:
@@ -124,6 +174,7 @@ def retrieve_node(state: AgentState) -> dict:
     }
 
     return {"context_facts": facts_map.get(intent, [])}
+
 
 def _humanize_text(text: str) -> str:
     replacements = {

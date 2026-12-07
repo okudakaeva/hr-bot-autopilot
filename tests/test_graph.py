@@ -3,7 +3,6 @@ import hr_autopilot.graph as graph_mod
 from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text
 from hr_autopilot.schemas import QuestionIntent
 
-
 @pytest.fixture(autouse=True)
 def isolate_environment(monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
@@ -95,6 +94,7 @@ async def test_graph_passes_vacancy_context_to_llm(monkeypatch):
     assert captured["vacancy_context"] == "AI Engineer"
     assert res["passed_guardrails"] is True
 
+
 def test_prompts_and_profile_are_cached():
     graph_mod._read_json_cached.cache_clear()
     p1 = graph_mod.load_prompts()
@@ -110,3 +110,22 @@ def test_llm_client_is_reused_for_same_credentials():
     c3 = graph_mod._get_llm_client("key-2", "https://example.com")
     assert c1 is c2
     assert c1 is not c3
+
+    
+@pytest.mark.parametrize(
+    ("message", "expected_intent"),
+    [
+        ("Какие у вас финансовые ожидания по компенсации?", QuestionIntent.SALARY),
+        ("Расскажите про ваш образовательный бэкграунд и бакалавриат.", QuestionIntent.FORMAL_CHECK),
+        ("Что привлекло в нашей компании и какова мотивация перехода?", QuestionIntent.MOTIVATION),
+        ("Есть ли у вас коммерческий опыт с PostgreSQL и Docker?", QuestionIntent.TECH_STACK),
+        ("Остались ли у вас вопросы по зарплате и графику работы?", QuestionIntent.CANDIDATE_QUESTIONS),
+        ("Эти детали уточните на собеседовании с тимлидом.", QuestionIntent.CLOSING_AUDIT),
+        ("Можем уделить пару минут, удобно ли сейчас пообщаться?", QuestionIntent.GREETING),
+    ],
+)
+@pytest.mark.asyncio
+async def test_classify_node_handles_synonyms_and_profile_stack(message, expected_intent):
+    res = await _run(message)
+    assert res["intent"] == expected_intent
+
