@@ -1,5 +1,12 @@
+from functools import lru_cache
+import json
+from pathlib import Path
 import re
 from hr_autopilot.schemas import QuestionIntent
+
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+SLANG_DICT_PATH = DATA_DIR / "slang_dictionary.json"
+EXAMPLE_SLANG_DICT_PATH = DATA_DIR / "slang_dictionary.example.json"
 
 PROFANITY_PATTERN = re.compile(r"\b(ху[йяеи]|пизд|еб[ауио]|бля)", re.IGNORECASE)
 
@@ -73,60 +80,6 @@ URL_MASK_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-IT_SLANG_ALWAYS: tuple[tuple[str, str], ...] = (
-    ("TypeScript", "тайпскрипт"),
-    ("JavaScript", "жыэс"),
-    ("JS", "жыэс"),
-    ("Web Components", "веб-компоненты"),
-    ("GitHub Actions", "гитхаб экшенс"),
-    ("GitHub", "гитхаб"),
-    ("GitLab", "гитлаб"),
-    ("Python", "пайтон"),
-    ("PostgreSQL", "постгрес"),
-    ("Postgres", "постгрес"),
-    ("DataBase", "бд"),
-    ("Database", "бд"),
-    ("DB", "бд"),
-    ("REST API", "рест"),
-    ("API", "апи"),
-    ("endpoints", "ручки"),
-    ("endpoint", "ручка"),
-    ("configuration", "конфиг"),
-    ("config", "конфиг"),
-    ("Docker Compose", "докер компоуз"),
-    ("Docker", "докер"),
-    ("React", "реакт"),
-    ("Angular", "ангуляр"),
-    ("Vue.js", "вью"),
-    ("Vue", "вью"),
-    ("Node.js", "нода"),
-)
-
-IT_SLANG_RARE: tuple[tuple[str, str], ...] = (
-    ("FastAPI", "фастапи"),
-    ("LangGraph", "ленгграф"),
-    ("LangChain", "ленгчейн"),
-    ("Pydantic", "пайдантик"),
-    ("BigData", "бигдата"),
-    ("Big Data", "бигдата"),
-    ("messengers", "мессенджеры"),
-    ("messenger", "мессенджер"),
-    ("DOM", "дом"),
-    ("Kubernetes", "кубер"),
-    ("Pytest", "пайтест"),
-    ("GigaChat", "гигачат"),
-    ("OpenAI", "опенаи"),
-    ("PyTorch", "пайторч"),
-    ("TensorFlow", "тензорфлоу"),
-    ("MLflow", "млфлоу"),
-    ("Kubeflow", "кубфлоу"),
-    ("AsyncIO", "асинкио"),
-    ("GraphQL", "графкл"),
-    ("Redis", "редис"),
-    ("Nginx", "энджинкс"),
-    ("Linux", "линукс"),
-)
-
 TYPOGRAPHY_REPLACEMENTS: dict[str, str] = {
     "«": '"',
     "»": '"',
@@ -148,37 +101,46 @@ TYPOGRAPHY_REPLACEMENTS: dict[str, str] = {
     "\u00ad": "",
 }
 
-SLANG_INFLECTIONS: dict[str, tuple[str, str, str, str, str]] = {
-    "тайпскрипт": ("тайпскрипт", "тайпскрипта", "тайпскрипт", "тайпскриптом", "тайпскрипте"),
-    "пайтон": ("пайтон", "пайтона", "пайтон", "пайтоном", "пайтоне"),
-    "ленгграф": ("ленгграф", "ленгграфа", "ленгграф", "ленгграфом", "ленгграфе"),
-    "ленгчейн": ("ленгчейн", "ленгчейна", "ленгчейн", "ленгчейном", "ленгчейне"),
-    "пайдантик": ("пайдантик", "пайдантика", "пайдантик", "пайдантиком", "пайдантике"),
-    "постгрес": ("постгрес", "постгреса", "постгрес", "постгресом", "постгресе"),
-    "докер": ("докер", "докера", "докер", "докером", "докере"),
-    "кубер": ("кубер", "кубера", "кубер", "кубером", "кубере"),
-    "реакт": ("реакт", "реакта", "реакт", "реактом", "реакте"),
-    "ангуляр": ("ангуляр", "ангуляра", "ангуляр", "ангуляром", "ангуляре"),
-    "нода": ("нода", "ноды", "ноду", "нодой", "ноде"),
-    "гитхаб": ("гитхаб", "гитхаба", "гитхаб", "гитхабом", "гитхабе"),
-    "гитлаб": ("гитлаб", "гитлаба", "гитлаб", "гитлабом", "гитлабе"),
-    "пайтест": ("пайтест", "пайтеста", "пайтест", "пайтестом", "пайтесте"),
-    "гигачат": ("гигачат", "гигачата", "гигачат", "гигачатом", "гигачате"),
-    "пайторч": ("пайторч", "пайторча", "пайторч", "пайторчем", "пайторче"),
-    "тензорфлоу": ("тензорфлоу", "тензорфлоу", "тензорфлоу", "тензорфлоу", "тензорфлоу"),
-    "редис": ("редис", "редиса", "редис", "редисом", "редисе"),
-    "линукс": ("линукс", "линукса", "линукс", "линуксом", "линуксе"),
-    "ручка": ("ручка", "ручки", "ручку", "ручкой", "ручке"),
-    "ручки": ("ручки", "ручек", "ручки", "ручками", "ручках"),
-    "конфиг": ("конфиг", "конфига", "конфиг", "конфигом", "конфиге"),
-    "мессенджер": ("мессенджер", "мессенджера", "мессенджер", "мессенджером", "мессенджере"),
-    "мессенджеры": ("мессенджеры", "мессенджеров", "мессенджеры", "мессенджерами", "мессенджерах"),
-}
-
-GENITIVE_TRIGGERS = re.compile(r"(?:^|\s)(?:для|без|из|от|до|после|вокруг|внутри|на уровне)\s+$", re.IGNORECASE)
+GENITIVE_TRIGGERS = re.compile(
+    r"(?:^|\s)(?:для|без|из|от|до|после|вокруг|внутри|на уровне)\s+$", 
+    re.IGNORECASE
+)
 ACCUSATIVE_TRIGGERS = re.compile(
-    r"(?:^|\s)(?:через|про|под|настраиваю|пишу|делаю|дергаю|дёргаю|вызываю|закрываю|поднимаю|собираю)\s+$",
+    r"(?:^|\s)(?:через|про|под|настраиваю|пишу|делаю|дергаю|дёргаю|вызываю|закрываю|поднимаю|собираю|развиваю|создаю|проектирую|внедряю)\s+$",
     re.IGNORECASE,
 )
-INSTRUMENTAL_TRIGGERS = re.compile(r"(?:^|\s)(?:с|со|между|перед|над|под)\s+$", re.IGNORECASE)
-PREPOSITIONAL_TRIGGERS = re.compile(r"(?:^|\s)(?:на|в|во|о|об|обо|при)\s+$", re.IGNORECASE)
+INSTRUMENTAL_TRIGGERS = re.compile(
+    r"(?:^|\s)(?:с|со|между|перед|над|под)\s+$", 
+    re.IGNORECASE
+)
+PREPOSITIONAL_TRIGGERS = re.compile(
+    r"(?:^|\s)(?:на|в|во|о|об|обо|при)\s+$", 
+    re.IGNORECASE
+)
+
+@lru_cache(maxsize=4)
+def _read_slang_json(resolved_path: Path) -> tuple[
+    tuple[tuple[str, str], ...],
+    tuple[tuple[str, str], ...],
+    dict[str, tuple[str, ...]],
+]:
+    with resolved_path.open("r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    always_items = sorted(raw.get("always", {}).items(), key=lambda kv: len(kv[0]), reverse=True)
+    rare_items = sorted(raw.get("rare", {}).items(), key=lambda kv: len(kv[0]), reverse=True)
+    inflections = {
+        k.lower(): tuple(v)
+        for k, v in raw.get("inflections", {}).items()
+        if isinstance(v, list) and len(v) >= 5
+    }
+    return tuple(always_items), tuple(rare_items), inflections
+
+
+def load_slang_dictionary(path: Path | None = None) -> tuple[
+    tuple[tuple[str, str], ...],
+    tuple[tuple[str, str], ...],
+    dict[str, tuple[str, ...]],
+]:
+    target = path or (SLANG_DICT_PATH if SLANG_DICT_PATH.exists() else EXAMPLE_SLANG_DICT_PATH)
+    return _read_slang_json(target.resolve())

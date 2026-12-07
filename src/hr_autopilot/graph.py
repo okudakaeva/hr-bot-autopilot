@@ -12,17 +12,15 @@ from hr_autopilot.dictionary import (
     EVASION_PATTERN,
     IGNORE_PATTERN,
     INTENT_PATTERNS,
-    IT_SLANG_ALWAYS,
-    IT_SLANG_RARE,
     KEYBOARD_WHITELIST,
     PROFANITY_PATTERN,
     TYPOGRAPHY_REPLACEMENTS,
     URL_MASK_PATTERN,
-    SLANG_INFLECTIONS,
     GENITIVE_TRIGGERS,
     ACCUSATIVE_TRIGGERS,
     INSTRUMENTAL_TRIGGERS,
     PREPOSITIONAL_TRIGGERS,
+    load_slang_dictionary,
 )
 from hr_autopilot.schemas import AgentState, QuestionIntent
 from hr_autopilot.portfolio_loader import (
@@ -46,8 +44,12 @@ EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 load_dotenv()
 
 
-def _inflect_slang(base_word: str, prefix_text: str) -> str:
-    forms = SLANG_INFLECTIONS.get(base_word)
+def _inflect_slang(
+    base_word: str,
+    prefix_text: str,
+    inflections: dict[str, tuple[str, ...]],
+) -> str:
+    forms = inflections.get(base_word.lower())
     if not forms:
         return base_word
     if PREPOSITIONAL_TRIGGERS.search(prefix_text):
@@ -65,6 +67,7 @@ def _transliterate_it_terms(text: str, rare_prob: float | None = None) -> str:
     if rare_prob is None:
         rare_prob = float(os.getenv("HUMANIZE_SLANG_RARE_PROB", "0.35"))
 
+    always_map, rare_map, inflections = load_slang_dictionary()
     urls: list[str] = []
 
     def _mask_url(match: re.Match[str]) -> str:
@@ -73,8 +76,8 @@ def _transliterate_it_terms(text: str, rare_prob: float | None = None) -> str:
 
     masked = URL_MASK_PATTERN.sub(_mask_url, text)
 
-    active_rules: list[tuple[str, str]] = list(IT_SLANG_ALWAYS)
-    for term, slang in IT_SLANG_RARE:
+    active_rules: list[tuple[str, str]] = list(always_map)
+    for term, slang in rare_map:
         if rare_prob >= 1.0 or (rare_prob > 0.0 and random.random() < rare_prob):
             active_rules.append((term, slang))
 
@@ -86,7 +89,7 @@ def _transliterate_it_terms(text: str, rare_prob: float | None = None) -> str:
 
         def _replace_with_case(m: re.Match[str], base: str = slang) -> str:
             prefix = masked[: m.start()]
-            return _inflect_slang(base, prefix)
+            return _inflect_slang(base, prefix, inflections)
 
         masked = pattern.sub(_replace_with_case, masked)
 

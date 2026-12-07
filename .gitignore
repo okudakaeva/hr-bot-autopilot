@@ -5,6 +5,7 @@
 
 data/candidate_profile.json
 data/prompts.json
+data/slang_dictionary.json
 *.txt
 
 .venv/

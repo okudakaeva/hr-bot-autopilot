@@ -3,12 +3,15 @@ import pytest
 import hr_autopilot.graph as graph_mod
 from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text
 from hr_autopilot.schemas import QuestionIntent
+import hr_autopilot.dictionary as dict_mod
 
 @pytest.fixture(autouse=True)
 def isolate_environment(monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.setattr(graph_mod, "PROFILE_PATH", graph_mod.EXAMPLE_PROFILE_PATH)
     monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
+    monkeypatch.setattr(dict_mod, "SLANG_DICT_PATH", dict_mod.EXAMPLE_SLANG_DICT_PATH)
+
 
 
 async def _run(message: str, graph=None, thread_id: str | None = None) -> dict:
@@ -232,3 +235,35 @@ async def test_guardrails_rejects_monosyllabic_reply_and_retries_with_feedback(m
     assert calls[1]["is_retry"] is True
     assert "односложные" in calls[1]["feedback"].lower()
     assert res["passed_guardrails"] is True
+    
+def test_custom_slang_dictionary_supports_non_it_professions(tmp_path, monkeypatch):
+    import json
+    import hr_autopilot.dictionary as dict_mod
+
+    custom_dict = tmp_path / "slang_dictionary.json"
+    custom_dict.write_text(
+        json.dumps(
+            {
+                "always": {"Figma": "фигма", "Design System": "дизайн-система"},
+                "rare": {"Illustrator": "иллюстратор"},
+                "inflections": {
+                    "фигма": ["фигма", "фигмы", "фигму", "фигмой", "фигме"],
+                    "дизайн-система": [
+                        "дизайн-система",
+                        "дизайн-системы",
+                        "дизайн-систему",
+                        "дизайн-системой",
+                        "дизайн-системе",
+                    ],
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    dict_mod._read_slang_json.cache_clear()
+    monkeypatch.setattr(dict_mod, "SLANG_DICT_PATH", custom_dict)
+
+    cleaned = _humanize_text("Собираю макеты в Figma и развиваю Design System.")
+    assert "в фигме" in cleaned
+    assert "дизайн-систему" in cleaned
