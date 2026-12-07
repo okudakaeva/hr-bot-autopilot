@@ -12,7 +12,6 @@ session_manager = ScreeningSessionManager()
 
 
 def _resolve_ssl_verify() -> bool | str:
-    """Возвращает путь к кастомному CA-сертификату (например, Минцифры) или True для системного хранилища."""
     ca_bundle = os.getenv("MAX_SSL_CA_BUNDLE", "").strip()
     if ca_bundle:
         return ca_bundle

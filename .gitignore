@@ -1,15 +1,12 @@
-# Environments & Secrets
 .env
 .env*
 !.env.example
 *.session*
 
-# Personal Data & Local Backlog
 data/candidate_profile.json
 data/prompts.json
 todo.txt
 
-# Python & Testing
 .venv/
 venv/
 __pycache__/
@@ -23,13 +20,11 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# Local Databases & Logs
 *.db
 *.sqlite*
 *.log
 logs/
 
-# IDEs & OS
 .idea/
 .vscode/
 .DS_Store

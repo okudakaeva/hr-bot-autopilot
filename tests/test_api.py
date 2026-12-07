@@ -52,7 +52,7 @@ def test_screen_endpoint_validation_error():
 
 @pytest.mark.skipif(
     not os.getenv("LLM_API_KEY"),
-    reason="LLM_API_KEY is not set; skipping live Cloud.ru GigaChat integration test",
+    reason="LLM_API_KEY is not set; skipping live GigaChat integration test",
 )
 def test_screen_endpoint_live_gigachat():
     response = client.post(

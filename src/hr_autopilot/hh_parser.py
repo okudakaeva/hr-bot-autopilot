@@ -53,7 +53,6 @@ def extract_vacancy_id_from_text(text: str) -> str | None:
 
 
 def extract_target_from_message(message: str) -> tuple[str | None, str | None]:
-    """Извлекает (target_title, target_company) из сообщения HR-бота."""
     target_title = None
     m_title = re.search(r"на\s+позицию\s+([^\n.!?]+)", message, re.IGNORECASE)
     if not m_title:
@@ -150,7 +149,6 @@ async def resolve_vacancy_from_message(
     max_candidates: int = 10,
     delay_seconds: float = 0.8,
 ) -> VacancyData | None:
-    """Находит и верифицирует вакансию на hh.ru по входящему сообщению HR-бота."""
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT},
         follow_redirects=True,

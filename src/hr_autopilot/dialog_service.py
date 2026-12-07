@@ -13,8 +13,6 @@ DEFAULT_CACHE_TTL_SECONDS = 86_400.0
 
 
 class _BoundedTTLCache:
-    """LRU-кэш фиксированного размера с автоматической инвалидацией записей по TTL."""
-
     def __init__(self, maxsize: int = DEFAULT_CACHE_MAXSIZE, ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS) -> None:
         self.maxsize = maxsize
         self.ttl_seconds = ttl_seconds
@@ -52,7 +50,6 @@ class _BoundedTTLCache:
 
 
 def estimate_human_delays(question_len: int, reply_len: int) -> tuple[float, float]:
-    """Рассчитывает паузу на чтение вопроса и длительность набора ответа."""
     read_delay = min(6.0, max(1.8, question_len / 45.0)) + random.uniform(0.5, 1.5)
     cps = random.uniform(MIN_CPS, MAX_CPS)
     typing_delay = min(MAX_TYPING_SECONDS, max(2.5, reply_len / cps))
