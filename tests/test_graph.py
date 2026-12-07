@@ -89,13 +89,42 @@ def test_humanize_text_strips_ai_typography_and_non_keyboard_chars():
 
 @pytest.mark.asyncio
 async def test_graph_output_is_always_humanized(monkeypatch):
+    monkeypatch.setenv("HUMANIZE_SLANG_RARE_PROB", "1.0")
+
     async def fake_llm(*args, **kwargs):
         return "Мой стек — «Python» и **FastAPI** 🚀\u200b"
 
     monkeypatch.setattr(graph_mod, "_generate_with_llm", fake_llm)
     res = await _run("Расскажите про ваш стек на Python")
-    assert res["draft_reply"] == 'Мой стек - "Python" и FastAPI'
+    assert res["draft_reply"] == 'Мой стек - "пайтон" и фастапи'
     assert res["passed_guardrails"] is True
+
+
+def test_humanize_text_transliterates_it_terms_without_breaking_urls(monkeypatch):
+    monkeypatch.setenv("HUMANIZE_SLANG_RARE_PROB", "1.0")
+    raw = (
+        "Пишу на TypeScript, JS и Python (FastAPI, LangGraph, PostgreSQL, Docker). "
+        "Делаю REST API, настраиваю endpoint и config для Database и BigData в messenger. "
+        "Код лежит на GitHub: https://github.com"
+    )
+    cleaned = _humanize_text(raw)
+
+    assert "тайпскрипте" in cleaned
+    assert "жыэс" in cleaned
+    assert "пайтон" in cleaned
+    assert "фастапи" in cleaned
+    assert "ленгграф" in cleaned
+    assert "постгрес" in cleaned
+    assert "докер" in cleaned
+    assert "рест" in cleaned
+    assert "ручку" in cleaned
+    assert "конфиг" in cleaned
+    assert "бд" in cleaned
+    assert "бигдата" in cleaned
+    assert "мессенджере" in cleaned
+    assert "гитхабе" in cleaned
+    assert "https://github.com" in cleaned
+
 
 
 @pytest.mark.asyncio

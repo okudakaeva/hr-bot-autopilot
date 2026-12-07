@@ -27,7 +27,6 @@ async def _simulate_human_typing(chat_id: int, duration: float) -> None:
 
 
 async def _try_rate_bot_message(message) -> bool:
-    """Если бот прислал инлайн-кнопки со шкалой оценок (1..5), автоматически ставит '2'."""
     buttons = getattr(message, "buttons", None)
     if not buttons:
         return False

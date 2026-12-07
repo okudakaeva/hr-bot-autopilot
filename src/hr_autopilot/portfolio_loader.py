@@ -5,6 +5,10 @@ import urllib.parse
 import httpx
 from hr_autopilot.schemas import PortfolioWork
 
+NOISE_SECTION_PATTERN = re.compile(
+    r"(установк|install|запуск|quickstart|лицензи|license|структур[аы]\s+проект|скрижал|боевой\s+лог|contributing)",
+    re.IGNORECASE,
+)
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -24,6 +28,7 @@ def _strip_tags(raw: str) -> str:
 
 def clean_markdown_text(raw_md: str) -> str:
     text = re.sub(r"<!--.*?-->", "", raw_md, flags=re.S)
+    text = re.sub(r"```.*?```", "", text, flags=re.S)
     text = re.sub(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)", "", text)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     text = re.sub(r"<[^>]+>", " ", text)
@@ -31,6 +36,54 @@ def clean_markdown_text(raw_md: str) -> str:
     lines = [re.sub(r"[ \t]{2,}", " ", line).strip() for line in text.splitlines()]
     cleaned = "\n".join(lines)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def extract_relevant_doc_sections(
+    details: str,
+    query: str = "",
+    max_sections: int = 2,
+) -> str:
+    if not details.strip():
+        return ""
+
+    sections: list[tuple[str, str]] = []
+    current_heading = ""
+    current_lines: list[str] = []
+
+    for line in details.splitlines():
+        if re.match(r"^#{1,3}\s+", line):
+            if current_lines:
+                sections.append((current_heading, "\n".join(current_lines).strip()))
+            current_heading = line.lstrip("#").strip()
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+
+    if current_lines:
+        sections.append((current_heading, "\n".join(current_lines).strip()))
+
+    meaningful = [
+        (h, body)
+        for h, body in sections
+        if body and not NOISE_SECTION_PATTERN.search(h)
+    ]
+    if not meaningful:
+        meaningful = [(h, body) for h, body in sections if body]
+
+    if not query.strip():
+        return "\n\n".join(body for _, body in meaningful[:max_sections])
+
+    q_tokens = set(re.findall(r"[a-zа-яё0-9+#\-]{2,}", query.lower()))
+
+    def _section_score(item: tuple[str, str]) -> tuple[int, int]:
+        heading, body = item
+        s_tokens = set(re.findall(r"[a-zа-яё0-9+#\-]{2,}", f"{heading} {body}".lower()))
+        overlap = len(q_tokens & s_tokens)
+        is_arch = 1 if re.search(r"(архитектур|стек|возможност|решен|pipeline|пайплайн|roadmap)", heading, re.I) else 0
+        return (overlap, is_arch)
+
+    ranked = sorted(meaningful, key=_section_score, reverse=True)
+    return "\n\n".join(body for _, body in ranked[:max_sections])
 
 
 def extract_readable_html_text(raw_html: str) -> str:

@@ -5,6 +5,7 @@ from hr_autopilot.portfolio_loader import (
     MAX_FETCH_BYTES,
     clean_markdown_text,
     extract_readable_html_text,
+    extract_relevant_doc_sections,
     fetch_portfolio_works,
     parse_github_pinned_html,
     parse_opengraph_html,
@@ -234,3 +235,31 @@ async def test_session_manager_invalidate_portfolio_cache(monkeypatch):
     manager.invalidate_portfolio_cache()
     w3 = await manager.get_portfolio_works()
     assert w3[0].title == "repo-v2"
+
+
+def test_extract_relevant_doc_sections_filters_noise_and_picks_matching_sections():
+    raw_md = """
+## Установка и запуск
+```bash
+pip install -e .
+uvicorn hr_autopilot.api:app --reload
+```
+
+## Архитектура пайплайна (LangGraph)
+Пайплайн построен как детерминированный граф состояний на FastAPI, Pydantic v2 и LangGraph с циклом self-correction.
+
+## Скрижали боевого лога
+Отказ предоставить сведения о переработках формирует чёрный ящик.
+"""
+    cleaned = clean_markdown_text(raw_md)
+    assert "pip install" not in cleaned
+
+    focused = extract_relevant_doc_sections(
+        cleaned,
+        query="Расскажите про архитектуру на FastAPI и LangGraph",
+        max_sections=1,
+    )
+    assert "Архитектура пайплайна" in focused
+    assert "детерминированный граф состояний" in focused
+    assert "Скрижали" not in focused
+    assert "Установка" not in focused

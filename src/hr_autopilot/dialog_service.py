@@ -103,7 +103,6 @@ class ScreeningSessionManager:
         return ""
 
     def reset_dialog_memory(self, chat_id: int) -> None:
-        """Сбрасывает историю переписки и счётчик уклонений для указанного чата."""
         thread_id = f"chat:{chat_id}"
         if hasattr(self.graph.checkpointer, "storage"):
             self.graph.checkpointer.storage.pop(thread_id, None)

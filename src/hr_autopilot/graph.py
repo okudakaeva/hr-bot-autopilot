@@ -1,14 +1,35 @@
 from functools import lru_cache
 import json
 import os
+import random
 import re
 from pathlib import Path
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import StateGraph, END
+from hr_autopilot.dictionary import (
+    EVASION_PATTERN,
+    IGNORE_PATTERN,
+    INTENT_PATTERNS,
+    IT_SLANG_ALWAYS,
+    IT_SLANG_RARE,
+    KEYBOARD_WHITELIST,
+    PROFANITY_PATTERN,
+    TYPOGRAPHY_REPLACEMENTS,
+    URL_MASK_PATTERN,
+    SLANG_INFLECTIONS,
+    GENITIVE_TRIGGERS,
+    ACCUSATIVE_TRIGGERS,
+    INSTRUMENTAL_TRIGGERS,
+    PREPOSITIONAL_TRIGGERS,
+)
 from hr_autopilot.schemas import AgentState, QuestionIntent
-from hr_autopilot.portfolio_loader import build_manual_works_from_profile, select_relevant_works
+from hr_autopilot.portfolio_loader import (
+    build_manual_works_from_profile,
+    extract_relevant_doc_sections,
+    select_relevant_works,
+)
 
 MIN_REPLY_CHARS = 20
 MIN_REPLY_WORDS = 3
@@ -16,75 +37,63 @@ MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
 EVASION_THRESHOLD = 3
 MAX_HISTORY_ENTRIES = 12
-PROFANITY_PATTERN = re.compile(r"\b(ху[йяеи]|пизд|еб[ауио]|бля)", re.IGNORECASE)
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 PROFILE_PATH = DATA_DIR / "candidate_profile.json"
 EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
 PROMPTS_PATH = DATA_DIR / "prompts.json"
 EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
-KEYBOARD_WHITELIST = re.compile(
-    r"[^А-Яа-яЁёA-Za-z0-9\s.,!?;:\-()\"'/@#%&*+=_<>[\]{}|\\~^$№]"
-)
-IGNORE_PATTERN = re.compile(
-    r"(пока\s+можно\s+ничего\s+не\s+писать|поделились\s+контактом|"
-    r"не\s+нашли\s+откликов|диалог\s+по\s+вакансии\s+завершился)",
-    re.IGNORECASE,
-)
-EVASION_PATTERN = re.compile(
-    r"(не\s+располага|нет\s+информаци|не\s+могу\s+подсказать|"
-    r"обсуждается\s+на\s+интервью|уточните\s+на\s+собеседовани|передам\s+рекрутеру)",
-    re.IGNORECASE,
-)
-INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
-    (
-        QuestionIntent.CANDIDATE_QUESTIONS,
-        re.compile(
-            r"(остались\s+ли\s+у\s+вас|вопросы\s+ко\s+мне|ваши\s+вопросы|"
-            r"что\s+бы\s+вы\s+хотели\s+узнать|есть\s+ли\s+вопросы)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        QuestionIntent.FORMAL_CHECK,
-        re.compile(
-            r"(диплом|образован|вуз|университет|бакалавр|магистр|специалитет|академ|гражданств|оформлени|тк\s+рф)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        QuestionIntent.MOTIVATION,
-        re.compile(
-            r"(почему\s+рассматрива|чем\s+заинтересовал|мотивац|почему\s+именно\s+мы|"
-            r"причин[аы]\s+поиска|что\s+привлекло|как\s+вы\s+относит|вне\s+классической)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        QuestionIntent.SALARY,
-        re.compile(
-            r"(?<!\w)(зарплат|заработн|оплат|доход|ожидан|вилк|финанс|компенсац|вознагражден|оклад|net|gross)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        QuestionIntent.TECH_STACK,
-        re.compile(
-            r"(опыт|стек|архитектур|коммерческ|разработ|проектирован|бэкенд|фронтенд|"
-            r"инструмент|фреймворк|баз[аы]\s+данных|продакшн|prod|"
-            r"gpt|llm|llama|mistral|kandinsky|gigachat|нейросет|модел|промпт|prompt|агент|rag|mlops|mlflow|kubeflow|docker|контейнер)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        QuestionIntent.GREETING,
-        re.compile(
-            r"(удобно\s+ли|готовы\s+ответить|начн[её]м|пообщаться|пару\s+вопросов|уделить\s+время)",
-            re.IGNORECASE,
-        ),
-    ),
-)
 
 load_dotenv()
+
+
+def _inflect_slang(base_word: str, prefix_text: str) -> str:
+    forms = SLANG_INFLECTIONS.get(base_word)
+    if not forms:
+        return base_word
+    if PREPOSITIONAL_TRIGGERS.search(prefix_text):
+        return forms[4]
+    if INSTRUMENTAL_TRIGGERS.search(prefix_text):
+        return forms[3]
+    if GENITIVE_TRIGGERS.search(prefix_text):
+        return forms[1]
+    if ACCUSATIVE_TRIGGERS.search(prefix_text):
+        return forms[2]
+    return forms[0]
+
+
+def _transliterate_it_terms(text: str, rare_prob: float | None = None) -> str:
+    if rare_prob is None:
+        rare_prob = float(os.getenv("HUMANIZE_SLANG_RARE_PROB", "0.35"))
+
+    urls: list[str] = []
+
+    def _mask_url(match: re.Match[str]) -> str:
+        urls.append(match.group(0))
+        return f"__URL_TOKEN_{len(urls) - 1}__"
+
+    masked = URL_MASK_PATTERN.sub(_mask_url, text)
+
+    active_rules: list[tuple[str, str]] = list(IT_SLANG_ALWAYS)
+    for term, slang in IT_SLANG_RARE:
+        if rare_prob >= 1.0 or (rare_prob > 0.0 and random.random() < rare_prob):
+            active_rules.append((term, slang))
+
+    for term, slang in active_rules:
+        pattern = re.compile(
+            rf"(?<![\w/-]){re.escape(term)}(?![\w/-])",
+            re.IGNORECASE,
+        )
+
+        def _replace_with_case(m: re.Match[str], base: str = slang) -> str:
+            prefix = masked[: m.start()]
+            return _inflect_slang(base, prefix)
+
+        masked = pattern.sub(_replace_with_case, masked)
+
+    for idx, original_url in enumerate(urls):
+        masked = masked.replace(f"__URL_TOKEN_{idx}__", original_url)
+
+    return masked
 
 
 @lru_cache(maxsize=4)
@@ -152,7 +161,7 @@ async def _generate_with_llm(
             {"role": "user", "content": user_prompt},
         ],
         temperature=0.3,
-        max_tokens=2500,
+        max_tokens=6000,
         extra_body={"provider": {"sort": "price"}},
     )
     return (response.choices[0].message.content or "").strip()
@@ -198,12 +207,18 @@ def retrieve_node(state: AgentState) -> dict:
     works = state.get("portfolio_works") or build_manual_works_from_profile(profile)
     relevant_works = select_relevant_works(works, vacancy_context=state.get("vacancy_context", ""), limit=3)
 
+    doc_query = f"{state['bot_message']} {state.get('vacancy_context', '')}".strip()
     work_facts: list[str] = []
     for idx, w in enumerate(relevant_works):
-        raw_fact = w.to_fact(include_details=(idx < 2))
+        header = w.to_fact(include_details=False)
         if w.url and w.url in history_blob:
-            raw_fact = raw_fact.replace(f" ({w.url})", "")
-        work_facts.append(raw_fact)
+            header = header.replace(f" ({w.url})", "")
+        if idx < 2 and w.details:
+            focused_details = extract_relevant_doc_sections(w.details, query=doc_query, max_sections=2)
+            if focused_details:
+                header = f"{header}\nКлючевые разделы документации:\n{focused_details}"
+        work_facts.append(header)
+
 
     if not work_facts and portfolio_url and portfolio_url not in history_blob:
         work_facts = [f"Портфолио: {portfolio_url}"]
@@ -253,33 +268,14 @@ def retrieve_node(state: AgentState) -> dict:
 
 
 def _humanize_text(text: str) -> str:
-    replacements = {
-        "«": '"',
-        "»": '"',
-        "„": '"',
-        "“": '"',
-        "”": '"',
-        "‘": "'",
-        "’": "'",
-        "—": "-",
-        "–": "-",
-        "−": "-",
-        "…": "...",
-        "\u00a0": " ",
-        "\u202f": " ",
-        "\u200b": "",
-        "\u200c": "",
-        "\u200d": "",
-        "\ufeff": "",
-        "\u00ad": "",
-    }
-    for src, dst in replacements.items():
+    if os.getenv("HUMANIZE_SLANG", "true").lower() == "true":
+        text = _transliterate_it_terms(text)
+
+    for src, dst in TYPOGRAPHY_REPLACEMENTS.items():
         text = text.replace(src, dst)
 
     text = re.sub(r"(\*\*|__|`)", "", text)
-
     text = KEYBOARD_WHITELIST.sub("", text)
-
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
 
