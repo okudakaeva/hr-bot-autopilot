@@ -8,6 +8,8 @@ from openai import AsyncOpenAI
 from langgraph.graph import StateGraph, END
 from hr_autopilot.schemas import AgentState, QuestionIntent
 
+MIN_REPLY_CHARS = 20
+MIN_REPLY_WORDS = 3
 MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
 PROFANITY_PATTERN = re.compile(r"\b(ху[йяеи]|пизд|еб[ауио]|бля)", re.IGNORECASE)
@@ -105,12 +107,17 @@ async def _generate_with_llm(
     system_prompt: str,
     is_retry: bool,
     vacancy_context: str = "",
+    guardrail_feedback: str = "",
 ) -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         return None
 
-    retry_hint = " Сократи ответ до 2 коротких предложений без воды." if is_retry else ""
+    retry_hint = ""
+    if is_retry:
+        reason = guardrail_feedback or "Сократи ответ до 2 коротких предложений без воды."
+        retry_hint = f" ВНИМАНИЕ (повторная генерация): {reason}"
+
     vac_block = f"Данные вакансии с hh.ru:\n{vacancy_context}\n\n" if vacancy_context else ""
     user_prompt = (
         f"{vac_block}"
@@ -119,7 +126,7 @@ async def _generate_with_llm(
         f"Сформулируй ответ кандидата.{retry_hint}"
     )
 
-    base_url = os.getenv("LLM_BASE_URL", "https://cloud.ru")
+    base_url = os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1")
     client = _get_llm_client(api_key, base_url)
     response = await client.chat.completions.create(
         model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
@@ -225,6 +232,7 @@ async def draft_node(state: AgentState) -> dict:
             system_prompt=prompts["system_prompt"],
             is_retry=rev > 0,
             vacancy_context=state.get("vacancy_context", ""),
+            guardrail_feedback=state.get("guardrail_feedback", ""),
         )
     except Exception as exc:
         print(f"[LLM ERROR]: {type(exc).__name__}: {exc}")
@@ -247,10 +255,34 @@ async def draft_node(state: AgentState) -> dict:
 
 
 def guardrails_node(state: AgentState) -> dict:
-    reply = state["draft_reply"]
-    within_limit = len(reply) <= MAX_REPLY_CHARS
-    no_profanity = not bool(PROFANITY_PATTERN.search(reply))
-    return {"passed_guardrails": within_limit and no_profanity}
+    reply = state["draft_reply"].strip()
+    words = [w for w in re.split(r"\s+", reply) if w]
+
+    if len(reply) > MAX_REPLY_CHARS:
+        return {
+            "passed_guardrails": False,
+            "guardrail_feedback": (
+                f"Ответ слишком длинный ({len(reply)} симв.). "
+                f"Сократи его строго до 2 предложений и не более {MAX_REPLY_CHARS} символов без воды."
+            ),
+        }
+
+    if len(reply) < MIN_REPLY_CHARS or len(words) < MIN_REPLY_WORDS:
+        return {
+            "passed_guardrails": False,
+            "guardrail_feedback": (
+                "Запрещены односложные ответы вроде 'Да' или 'Ок'. "
+                "Дай развёрнутый профессиональный ответ на 2 предложения с опорой на факты профиля."
+            ),
+        }
+
+    if PROFANITY_PATTERN.search(reply):
+        return {
+            "passed_guardrails": False,
+            "guardrail_feedback": "Убери грубую лексику и сформулируй ответ строго в деловом тоне.",
+        }
+
+    return {"passed_guardrails": True, "guardrail_feedback": ""}
 
 
 def should_retry(state: AgentState) -> str:

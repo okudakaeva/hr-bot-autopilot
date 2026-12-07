@@ -6,7 +6,7 @@ from hr_autopilot.dialog_service import ScreeningSessionManager, estimate_human_
 
 load_dotenv()
 
-MAX_API_BASE = os.getenv("MAX_API_BASE", "https://max.ru")
+MAX_API_BASE = os.getenv("MAX_API_BASE", "https://platform-api2.max.ru")
 
 session_manager = ScreeningSessionManager()
 

@@ -64,6 +64,7 @@ class ScreeningSessionManager:
                 "context_facts": [],
                 "draft_reply": "",
                 "passed_guardrails": False,
+                "guardrail_feedback": "",
                 "revision_count": 0,
             }
         )

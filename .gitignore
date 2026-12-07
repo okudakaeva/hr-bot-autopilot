@@ -11,3 +11,4 @@ __pycache__/
 data/candidate_profile.json
 data/prompts.json
 todo.txt
+.DS_Store

@@ -21,6 +21,7 @@ async def _run(message: str) -> dict:
             "context_facts": [],
             "draft_reply": "",
             "passed_guardrails": False,
+            "guardrail_feedback": "",
             "revision_count": 0,
         }
     )
@@ -85,7 +86,14 @@ async def test_graph_output_is_always_humanized(monkeypatch):
 async def test_graph_passes_vacancy_context_to_llm(monkeypatch):
     captured = {}
 
-    async def spy_llm(bot_message, facts, system_prompt, is_retry, vacancy_context=""):
+    async def spy_llm(
+        bot_message,
+        facts,
+        system_prompt,
+        is_retry,
+        vacancy_context="",
+        guardrail_feedback="",
+    ):
         captured["vacancy_context"] = vacancy_context
         return "Готова обсудить стек под задачи Agentic Platform."
 
@@ -129,3 +137,30 @@ async def test_classify_node_handles_synonyms_and_profile_stack(message, expecte
     res = await _run(message)
     assert res["intent"] == expected_intent
 
+
+@pytest.mark.asyncio
+async def test_guardrails_rejects_monosyllabic_reply_and_retries_with_feedback(monkeypatch):
+    calls: list[dict] = []
+
+    async def fake_llm(
+        bot_message,
+        facts,
+        system_prompt,
+        is_retry,
+        vacancy_context="",
+        guardrail_feedback="",
+    ):
+        calls.append({"is_retry": is_retry, "feedback": guardrail_feedback})
+        if not is_retry:
+            return "Да."
+        return "Да, готова пройти первичный скрининг. Рассматриваю только удалённый формат работы."
+
+    monkeypatch.setattr(graph_mod, "_generate_with_llm", fake_llm)
+    res = await _run("Удобно ли сейчас ответить на пару вопросов?")
+
+    assert len(calls) == 2
+    assert calls[0]["is_retry"] is False
+    assert calls[1]["is_retry"] is True
+    assert "односложные" in calls[1]["feedback"].lower()
+    assert res["passed_guardrails"] is True
+    assert res["revision_count"] == 2

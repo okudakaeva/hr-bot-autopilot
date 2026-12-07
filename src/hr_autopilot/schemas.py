@@ -34,4 +34,5 @@ class AgentState(TypedDict):
     context_facts: list[str]
     draft_reply: str
     passed_guardrails: bool
+    guardrail_feedback: str
     revision_count: int
