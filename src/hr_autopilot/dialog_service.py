@@ -1,4 +1,6 @@
+from collections import OrderedDict
 import random
+import time
 from hr_autopilot.graph import build_screening_graph, load_profile
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.schemas import QuestionIntent
@@ -6,6 +8,47 @@ from hr_autopilot.schemas import QuestionIntent
 MIN_CPS = 5.5
 MAX_CPS = 7.0
 MAX_TYPING_SECONDS = 28.0
+DEFAULT_CACHE_MAXSIZE = 512
+DEFAULT_CACHE_TTL_SECONDS = 86_400.0
+
+
+class _BoundedTTLCache:
+    """LRU-кэш фиксированного размера с автоматической инвалидацией записей по TTL."""
+
+    def __init__(self, maxsize: int = DEFAULT_CACHE_MAXSIZE, ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS) -> None:
+        self.maxsize = maxsize
+        self.ttl_seconds = ttl_seconds
+        self._store: OrderedDict[int, tuple[float, object]] = OrderedDict()
+
+    def get(self, key: int, default=None):
+        item = self._store.get(key)
+        if item is None:
+            return default
+        expires_at, value = item
+        if time.monotonic() >= expires_at:
+            del self._store[key]
+            return default
+        self._store.move_to_end(key)
+        return value
+
+    def __setitem__(self, key: int, value: object) -> None:
+        now = time.monotonic()
+        if key in self._store:
+            del self._store[key]
+        elif len(self._store) >= self.maxsize:
+            self._purge_expired(now)
+            if len(self._store) >= self.maxsize:
+                self._store.popitem(last=False)
+        self._store[key] = (now + self.ttl_seconds, value)
+
+    def _purge_expired(self, now: float) -> None:
+        expired = [k for k, (exp, _) in self._store.items() if now >= exp]
+        for k in expired:
+            del self._store[k]
+
+    def __len__(self) -> int:
+        self._purge_expired(time.monotonic())
+        return len(self._store)
 
 
 def estimate_human_delays(question_len: int, reply_len: int) -> tuple[float, float]:
@@ -17,12 +60,17 @@ def estimate_human_delays(question_len: int, reply_len: int) -> tuple[float, flo
 
 
 class ScreeningSessionManager:
-    def __init__(self, max_lookup_attempts: int = 2) -> None:
+    def __init__(
+        self,
+        max_lookup_attempts: int = 2,
+        cache_maxsize: int = DEFAULT_CACHE_MAXSIZE,
+        cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,
+    ) -> None:
         self.graph = build_screening_graph()
         self.profile = load_profile()
         self.max_lookup_attempts = max_lookup_attempts
-        self._vacancy_cache: dict[int, str] = {}
-        self._lookup_attempts: dict[int, int] = {}
+        self._vacancy_cache = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
+        self._lookup_attempts = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
 
     async def get_vacancy_context(self, chat_id: int, message_text: str) -> str:
         cached = self._vacancy_cache.get(chat_id)

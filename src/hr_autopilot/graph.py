@@ -149,7 +149,6 @@ def classify_node(state: AgentState) -> dict:
         if pattern.search(text):
             return {"intent": intent}
 
-    # Динамическая проверка упоминания технологий из профиля кандидата
     core_stack = state.get("profile", {}).get("core_stack", [])
     for tech in core_stack:
         clean_tech = re.sub(r"\s*\([^)]*\)", "", tech).strip().lower()

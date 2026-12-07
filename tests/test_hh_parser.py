@@ -127,15 +127,12 @@ async def test_session_manager_caches_vacancy_and_respects_attempt_limit(monkeyp
 
     manager = ScreeningSessionManager(max_lookup_attempts=2)
 
-    # 1-е сообщение без названия вакансии -> попытка 1, кэш пока пуст
     await manager.process_bot_message("Здравствуйте! Вам удобно сейчас пообщаться?", chat_id=42)
     assert calls == 1
 
-    # 2-е сообщение с названием вакансии -> попытка 2, вакансия найдена и закэширована
     await manager.process_bot_message("Отклик на позицию Senior AI / Prompt Engineer", chat_id=42)
     assert calls == 2
 
-    # 3-е сообщение -> берётся из кэша без новых запросов к hh.ru
     await manager.process_bot_message("Какие ваши ожидания по зарплате?", chat_id=42)
     assert calls == 2
 
@@ -144,3 +141,32 @@ def test_estimate_human_delays_bounds():
     read_d, type_d = estimate_human_delays(question_len=120, reply_len=180)
     assert 1.8 <= read_d <= 7.5
     assert 2.5 <= type_d <= 28.0
+
+@pytest.mark.asyncio
+async def test_session_manager_evicts_expired_and_overflow_cache_entries(monkeypatch):
+    calls = 0
+
+    async def fake_resolve(msg: str) -> VacancyData | None:
+        nonlocal calls
+        calls += 1
+        return VacancyData(id=str(calls), title="AI Engineer", company="СБЕР")
+
+    monkeypatch.setattr("hr_autopilot.dialog_service.resolve_vacancy_from_message", fake_resolve)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    manager = ScreeningSessionManager(cache_maxsize=2, cache_ttl_seconds=60.0)
+    await manager.process_bot_message("msg 1", chat_id=1)
+    await manager.process_bot_message("msg 2", chat_id=2)
+    await manager.process_bot_message("msg 3", chat_id=3)
+
+    assert len(manager._vacancy_cache) == 2
+    assert manager._vacancy_cache.get(1) is None
+    assert manager._vacancy_cache.get(3) is not None
+
+    short_ttl_manager = ScreeningSessionManager(cache_maxsize=10, cache_ttl_seconds=0.05)
+    await short_ttl_manager.process_bot_message("msg ttl", chat_id=99)
+    assert short_ttl_manager._vacancy_cache.get(99) is not None
+
+    import asyncio
+    await asyncio.sleep(0.06)
+    assert short_ttl_manager._vacancy_cache.get(99) is None
