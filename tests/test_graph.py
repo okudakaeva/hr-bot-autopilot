@@ -94,3 +94,19 @@ async def test_graph_passes_vacancy_context_to_llm(monkeypatch):
     res = await _run("Расскажите про ваш опыт с агентами")
     assert captured["vacancy_context"] == "AI Engineer"
     assert res["passed_guardrails"] is True
+
+def test_prompts_and_profile_are_cached():
+    graph_mod._read_json_cached.cache_clear()
+    p1 = graph_mod.load_prompts()
+    p2 = graph_mod.load_prompts()
+    assert p1 is p2
+    assert graph_mod._read_json_cached.cache_info().hits >= 1
+
+
+def test_llm_client_is_reused_for_same_credentials():
+    graph_mod._get_llm_client.cache_clear()
+    c1 = graph_mod._get_llm_client("key-1", "https://example.com")
+    c2 = graph_mod._get_llm_client("key-1", "https://example.com")
+    c3 = graph_mod._get_llm_client("key-2", "https://example.com")
+    assert c1 is c2
+    assert c1 is not c3

@@ -1,3 +1,4 @@
+from functools import lru_cache
 import json
 import os
 import re
@@ -22,16 +23,25 @@ KEYBOARD_WHITELIST = re.compile(
 load_dotenv()
 
 
+@lru_cache(maxsize=4)
+def _read_json_cached(resolved_path: Path) -> dict:
+    with resolved_path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def load_prompts(path: Path | None = None) -> dict:
     target = path or (PROMPTS_PATH if PROMPTS_PATH.exists() else EXAMPLE_PROMPTS_PATH)
-    with target.open("r", encoding="utf-8") as f:
-        return json.load(f)
+    return _read_json_cached(target.resolve())
 
 
 def load_profile(path: Path | None = None) -> dict:
     target = path or (PROFILE_PATH if PROFILE_PATH.exists() else EXAMPLE_PROFILE_PATH)
-    with target.open("r", encoding="utf-8") as f:
-        return json.load(f)
+    return _read_json_cached(target.resolve())
+
+
+@lru_cache(maxsize=2)
+def _get_llm_client(api_key: str, base_url: str) -> AsyncOpenAI:
+    return AsyncOpenAI(api_key=api_key, base_url=base_url)
 
 
 async def _generate_with_llm(
@@ -54,22 +64,19 @@ async def _generate_with_llm(
         f"Сформулируй ответ кандидата.{retry_hint}"
     )
 
-    async with AsyncOpenAI(
-        api_key=api_key,
-        base_url=os.getenv("LLM_BASE_URL", "https://cloud.ru"),
-    ) as client:
-        response = await client.chat.completions.create(
-            model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.3,
-            max_tokens=2500,
-            extra_body={"provider": {"sort": "price"}},
-        )
+    base_url = os.getenv("LLM_BASE_URL", "https://cloud.ru")
+    client = _get_llm_client(api_key, base_url)
+    response = await client.chat.completions.create(
+        model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.3,
+        max_tokens=2500,
+        extra_body={"provider": {"sort": "price"}},
+    )
     return (response.choices[0].message.content or "").strip()
-
 
 
 def classify_node(state: AgentState) -> dict:
