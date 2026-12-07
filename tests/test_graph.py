@@ -75,3 +75,16 @@ def test_graph_output_is_always_humanized(monkeypatch):
     res = _run("Расскажите про ваш стек на Python")
     assert res["draft_reply"] == 'Мой стек - "Python" и FastAPI'
     assert res["passed_guardrails"] is True
+
+def test_graph_passes_vacancy_context_to_llm(monkeypatch):
+    captured = {}
+
+    def spy_llm(bot_message, facts, system_prompt, is_retry, vacancy_context=""):
+        captured["vacancy_context"] = vacancy_context
+        return "Готова обсудить стек под задачи Agentic Platform."
+
+    monkeypatch.setattr(graph_mod, "_generate_with_llm", spy_llm)
+    res = _run("Расскажите про ваш опыт с агентами")
+    assert captured["vacancy_context"] == "AI Engineer"
+    assert res["passed_guardrails"] is True
+

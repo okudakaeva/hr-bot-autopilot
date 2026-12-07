@@ -34,13 +34,15 @@ def load_profile(path: Path | None = None) -> dict:
         return json.load(f)
 
 
-def _generate_with_llm(bot_message: str, facts: list[str], system_prompt: str, is_retry: bool) -> str | None:
+def _generate_with_llm(bot_message: str, facts: list[str], system_prompt: str, is_retry: bool, vacancy_context: str = "") -> str | None:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         return None
 
     retry_hint = " Сократи ответ до 2 коротких предложений без воды." if is_retry else ""
+    vac_block = f"Данные вакансии с hh.ru:\n{vacancy_context}\n\n" if vacancy_context else ""
     user_prompt = (
+        f"{vac_block}"
         f"Вопрос HR-бота: {bot_message}\n"
         f"Подтверждённые факты кандидата: {json.dumps(facts, ensure_ascii=False)}\n"
         f"Сформулируй ответ кандидата.{retry_hint}"
@@ -157,6 +159,7 @@ def draft_node(state: AgentState) -> dict:
             facts,
             system_prompt=prompts["system_prompt"],
             is_retry=rev > 0,
+            vacancy_context=state.get("vacancy_context", ""),
         )
     except Exception as exc:
         print(f"[LLM ERROR]: {type(exc).__name__}: {exc}")

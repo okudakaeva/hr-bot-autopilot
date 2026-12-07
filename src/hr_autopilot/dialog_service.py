@@ -1,0 +1,69 @@
+import random
+from hr_autopilot.graph import build_screening_graph, load_profile
+from hr_autopilot.hh_parser import resolve_vacancy_from_message
+from hr_autopilot.schemas import QuestionIntent
+
+MIN_CPS = 5.5
+MAX_CPS = 7.0
+MAX_TYPING_SECONDS = 28.0
+
+
+def estimate_human_delays(question_len: int, reply_len: int) -> tuple[float, float]:
+    """Рассчитывает паузу на чтение вопроса и длительность набора ответа."""
+    read_delay = min(6.0, max(1.8, question_len / 45.0)) + random.uniform(0.5, 1.5)
+    cps = random.uniform(MIN_CPS, MAX_CPS)
+    typing_delay = min(MAX_TYPING_SECONDS, max(2.5, reply_len / cps))
+    return round(read_delay, 2), round(typing_delay, 2)
+
+
+class ScreeningSessionManager:
+    def __init__(self, max_lookup_attempts: int = 2) -> None:
+        self.graph = build_screening_graph()
+        self.profile = load_profile()
+        self.max_lookup_attempts = max_lookup_attempts
+        self._vacancy_cache: dict[int, str] = {}
+        self._lookup_attempts: dict[int, int] = {}
+
+    async def get_vacancy_context(self, chat_id: int, message_text: str) -> str:
+        cached = self._vacancy_cache.get(chat_id)
+        if cached:
+            return cached
+
+        attempts = self._lookup_attempts.get(chat_id, 0)
+        if attempts < self.max_lookup_attempts:
+            self._lookup_attempts[chat_id] = attempts + 1
+            vac = await resolve_vacancy_from_message(message_text)
+            if vac:
+                ctx = vac.to_context()
+                self._vacancy_cache[chat_id] = ctx
+                print(f"📄 [Вакансия загружена]: {vac.title} | {vac.company} (ID {vac.id})")
+                return ctx
+
+        return ""
+
+    async def process_bot_message(
+        self,
+        bot_message: str,
+        chat_id: int | None = None,
+        explicit_vacancy_context: str = "",
+    ) -> dict:
+        vacancy_context = explicit_vacancy_context.strip()
+        if not vacancy_context:
+            if chat_id is not None:
+                vacancy_context = await self.get_vacancy_context(chat_id, bot_message)
+            else:
+                vac = await resolve_vacancy_from_message(bot_message)
+                vacancy_context = vac.to_context() if vac else ""
+
+        return self.graph.invoke(
+            {
+                "bot_message": bot_message,
+                "vacancy_context": vacancy_context,
+                "profile": self.profile,
+                "intent": QuestionIntent.UNKNOWN,
+                "context_facts": [],
+                "draft_reply": "",
+                "passed_guardrails": False,
+                "revision_count": 0,
+            }
+        )

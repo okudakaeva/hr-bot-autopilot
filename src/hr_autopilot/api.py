@@ -1,25 +1,16 @@
 from fastapi import FastAPI
-from hr_autopilot.graph import build_screening_graph, load_profile
-from hr_autopilot.schemas import ScreeningRequest, ScreeningResponse, QuestionIntent
+from hr_autopilot.dialog_service import ScreeningSessionManager
+from hr_autopilot.schemas import ScreeningRequest, ScreeningResponse
 
-app = FastAPI(title="HR-Bot Autopilot API", version="0.1.0")
-graph = build_screening_graph()
-profile = load_profile()
+app = FastAPI(title="HR-Bot Autopilot API", version="0.3.0")
+session_manager = ScreeningSessionManager()
 
 
 @app.post("/screen", response_model=ScreeningResponse)
 async def handle_bot_question(payload: ScreeningRequest) -> ScreeningResponse:
-    result = graph.invoke(
-        {
-            "bot_message": payload.bot_message,
-            "vacancy_context": payload.vacancy_context,
-            "profile": profile,
-            "intent": QuestionIntent.UNKNOWN,
-            "context_facts": [],
-            "draft_reply": "",
-            "passed_guardrails": False,
-            "revision_count": 0,
-        }
+    result = await session_manager.process_bot_message(
+        bot_message=payload.bot_message,
+        explicit_vacancy_context=payload.vacancy_context,
     )
     return ScreeningResponse(
         intent=result["intent"],

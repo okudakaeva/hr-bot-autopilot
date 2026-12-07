@@ -16,8 +16,15 @@ def isolated_templates(monkeypatch):
 def test_screen_endpoint_uses_llm_when_available(monkeypatch, isolated_templates):
     expected_llm_reply = "Коммерческий опыт 8+ лет на TypeScript и Python. Подробнее: https://github.com"
 
-    def fake_llm(bot_message: str, facts: list[str], system_prompt: str, is_retry: bool) -> str:
+    def fake_llm(
+        bot_message: str,
+        facts: list[str],
+        system_prompt: str,
+        is_retry: bool,
+        vacancy_context: str = "",
+    ) -> str:
         assert "Python" in bot_message or len(facts) > 0
+        assert "Senior AI Engineer" in vacancy_context
         return expected_llm_reply
 
     monkeypatch.setattr(graph_mod, "_generate_with_llm", fake_llm)
@@ -60,5 +67,4 @@ def test_screen_endpoint_live_gigachat():
     assert data["intent"] == "tech_stack"
     assert data["passed_guardrails"] is True
     assert len(data["reply"]) > 20
-    # Проверяем, что вернулся живой ответ модели, а не шаблонный фолбэк
     assert not data["reply"].startswith("Коммерческий опыт 20+ лет. Основной стек:")
