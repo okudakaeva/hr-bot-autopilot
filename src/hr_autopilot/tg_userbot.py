@@ -50,6 +50,14 @@ async def on_hr_bot_message(event: events.NewMessage.Event) -> None:
         )
         print("📌 [Черновик отправлен в Избранное]")
 
+        
+@client.on(events.NewMessage(chats="me", pattern=r"^/refresh\b"))
+async def on_refresh_portfolio_command(event: events.NewMessage.Event) -> None:
+    session_manager.invalidate_portfolio_cache()
+    works = await session_manager.get_portfolio_works(force_refresh=True)
+    titles = ", ".join(w.title for w in works) or "пусто"
+    await event.reply(f"🔄 Кэш портфолио обновлён ({len(works)} работ): {titles}")
+
 
 if __name__ == "__main__":
     print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")

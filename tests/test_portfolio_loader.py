@@ -1,6 +1,10 @@
 import pytest
 import httpx
+from hr_autopilot.dialog_service import ScreeningSessionManager
 from hr_autopilot.portfolio_loader import (
+    MAX_FETCH_BYTES,
+    clean_markdown_text,
+    extract_readable_html_text,
     fetch_portfolio_works,
     parse_github_pinned_html,
     parse_opengraph_html,
@@ -49,14 +53,43 @@ def test_parse_opengraph_html_for_non_code_showcase():
         <meta property="og:title" content="Кейс: Дизайн-система финтех-платформы" />
         <meta property="og:description" content="Проектирование UX/UI и компонентной библиотеки с нуля." />
       </head>
-      <body></body>
+      <body><p>Детальный разбор компонентов и токенов.</p></body>
     </html>
     """
     work = parse_opengraph_html("https://example.com", html)
     assert work is not None
     assert work.title == "Кейс: Дизайн-система финтех-платформы"
     assert "компонентной библиотеки" in work.summary
+    assert "Детальный разбор компонентов" in work.details
     assert work.source == "opengraph"
+
+
+def test_clean_markdown_strips_badges_and_comments():
+    raw_md = """
+    <!-- hidden comment -->
+    # Project Title
+    ![Badge](https://example.com)
+    [![Clickable](https://example.com)](https://example.com)
+    Архитектура построена на **SOLID** и нативных ES-модулях.
+    """
+    cleaned = clean_markdown_text(raw_md)
+    assert "hidden comment" not in cleaned
+    assert "badge.svg" not in cleaned
+    assert "Архитектура построена на **SOLID** и нативных ES-модулях." in cleaned
+
+
+def test_extract_readable_html_strips_scripts_and_styles():
+    raw_html = """
+    <html>
+      <head><style>.cls { color: red; }</style><script>alert(1)</script></head>
+      <body><h1>Дизайн-система</h1><p>Компоненты и токены.</p></body>
+    </html>
+    """
+    text = extract_readable_html_text(raw_html)
+    assert "alert(1)" not in text
+    assert "color: red" not in text
+    assert "Дизайн-система" in text
+    assert "Компоненты и токены." in text
 
 
 def test_select_relevant_works_prioritizes_matching_vacancy():
@@ -92,6 +125,8 @@ async def test_fetch_portfolio_works_combines_profile_and_manual_links(monkeypat
     """
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(("/README.md", "/ROADMAP.md")):
+            return httpx.Response(404)
         return httpx.Response(200, text=gh_html)
 
     transport = httpx.MockTransport(handler)
@@ -104,7 +139,7 @@ async def test_fetch_portfolio_works_combines_profile_and_manual_links(monkeypat
     monkeypatch.setattr(httpx, "AsyncClient", patched_client)
 
     profile = {
-        "portfolio_profile": "https://github.com" + "/alex-candidate",
+        "portfolio_profile": "https://github.com/alex-candidate",
         "portfolio_links": {
             "Product Case": "https://example.com (Архитектура и дизайн системы)",
         },
@@ -112,3 +147,90 @@ async def test_fetch_portfolio_works_combines_profile_and_manual_links(monkeypat
     works = await fetch_portfolio_works(profile)
     assert len(works) == 2
     assert {w.title for w in works} == {"semantic-reader", "Product Case"}
+
+
+@pytest.mark.asyncio
+async def test_fetch_portfolio_enriches_github_readme_and_roadmap(monkeypatch):
+    gh_html = """
+    <ul>
+      <li class="pinned-item-list-item">
+        <a href="/alex-candidate/canvas-engine">canvas-engine</a>
+        <p class="pinned-item-desc">Графический движок</p>
+        <span itemprop="programmingLanguage">TypeScript</span>
+      </li>
+    </ul>
+    """
+    readme_md = "# Canvas Engine\n![Perf](https://example.com)\nИспользует Hexagonal Architecture и Web Components."
+    roadmap_md = "# Roadmap\n- Релиз v1.2: трёхслойный холст и плавный скроллинг."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/README.md"):
+            return httpx.Response(200, text=readme_md)
+        if url.endswith("/ROADMAP.md"):
+            return httpx.Response(200, text=roadmap_md)
+        return httpx.Response(200, text=gh_html)
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+
+    def patched_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
+
+    works = await fetch_portfolio_works({"portfolio_profile": "https://github.com" + "/alex-candidate"})
+    assert len(works) == 1
+    assert "Hexagonal Architecture" in works[0].details
+    assert "трёхслойный холст" in works[0].details
+    assert "p.svg" not in works[0].details
+
+    ranked = select_relevant_works(works, vacancy_context="Ищем архитектора на Web Components", limit=1)
+    assert ranked[0].title == "canvas-engine"
+
+
+@pytest.mark.asyncio
+async def test_fetch_portfolio_truncates_oversized_html_at_512kb(monkeypatch):
+    oversized_body = "<html><body><p>" + ("A" * (MAX_FETCH_BYTES + 50_000)) + "</p></body></html>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=oversized_body)
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.AsyncClient
+
+    def patched_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched_client)
+
+    works = await fetch_portfolio_works({"portfolio_profile": "https://example.com"})
+    assert len(works) == 1
+    assert len(works[0].details.encode("utf-8")) <= MAX_FETCH_BYTES
+
+
+@pytest.mark.asyncio
+async def test_session_manager_invalidate_portfolio_cache(monkeypatch):
+    import hr_autopilot.dialog_service as ds_mod
+
+    version = 0
+
+    async def fake_fetch(profile: dict) -> list[PortfolioWork]:
+        nonlocal version
+        version += 1
+        return [PortfolioWork(title=f"repo-v{version}", url="https://example.com")]
+
+    monkeypatch.setattr(ds_mod, "fetch_portfolio_works", fake_fetch)
+
+    manager = ScreeningSessionManager()
+    w1 = await manager.get_portfolio_works()
+    assert w1[0].title == "repo-v1"
+
+    w2 = await manager.get_portfolio_works()
+    assert w2[0].title == "repo-v1"
+
+    manager.invalidate_portfolio_cache()
+    w3 = await manager.get_portfolio_works()
+    assert w3[0].title == "repo-v2"

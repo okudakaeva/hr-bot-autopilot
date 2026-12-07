@@ -49,6 +49,10 @@ class _BoundedTTLCache:
         self._purge_expired(time.monotonic())
         return len(self._store)
 
+    def clear(self) -> None:
+        self._store.clear()
+
+
 
 def estimate_human_delays(question_len: int, reply_len: int) -> tuple[float, float]:
     read_delay = min(6.0, max(1.8, question_len / 45.0)) + random.uniform(0.5, 1.5)
@@ -71,10 +75,11 @@ class ScreeningSessionManager:
         self._lookup_attempts = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
         self._portfolio_cache = _BoundedTTLCache(maxsize=4, ttl_seconds=cache_ttl_seconds)
 
-    async def get_portfolio_works(self) -> list:
-        cached = self._portfolio_cache.get(0)
-        if cached is not None:
-            return cached
+    async def get_portfolio_works(self, force_refresh: bool = False) -> list:
+        if not force_refresh:
+            cached = self._portfolio_cache.get(0)
+            if cached is not None:
+                return cached
         works = await fetch_portfolio_works(self.profile)
         self._portfolio_cache[0] = works
         return works
@@ -126,3 +131,6 @@ class ScreeningSessionManager:
                 "revision_count": 0,
             }
         )
+
+    def invalidate_portfolio_cache(self) -> None:
+        self._portfolio_cache.clear()

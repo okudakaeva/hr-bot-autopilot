@@ -18,3 +18,14 @@ async def handle_bot_question(payload: ScreeningRequest) -> ScreeningResponse:
         passed_guardrails=result["passed_guardrails"],
         revision_count=result["revision_count"],
     )
+
+
+@app.post("/portfolio/refresh")
+async def refresh_portfolio_cache() -> dict:
+    session_manager.invalidate_portfolio_cache()
+    works = await session_manager.get_portfolio_works(force_refresh=True)
+    return {
+        "status": "ok",
+        "loaded_works": len(works),
+        "titles": [w.title for w in works],
+    }

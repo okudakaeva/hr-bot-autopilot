@@ -18,16 +18,20 @@ class PortfolioWork(BaseModel):
     title: str
     url: str
     summary: str = ""
+    details: str = ""
     tags: list[str] = Field(default_factory=list)
     source: str = "manual"
 
-    def to_fact(self) -> str:
+    def to_fact(self, include_details: bool = False) -> str:
         parts = [f"Проект/кейс {self.title} ({self.url})"]
         if self.tags:
             parts.append(f"[{', '.join(self.tags)}]")
         if self.summary:
             parts.append(f"- {self.summary}")
-        return " ".join(parts)
+        header = " ".join(parts)
+        if include_details and self.details:
+            return f"{header}\nПодробности и архитектура:\n{self.details}"
+        return header
 
 
 class ScreeningRequest(BaseModel):

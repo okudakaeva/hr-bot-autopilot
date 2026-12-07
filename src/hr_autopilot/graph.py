@@ -166,7 +166,10 @@ def retrieve_node(state: AgentState) -> dict:
 
     works = state.get("portfolio_works") or build_manual_works_from_profile(profile)
     relevant_works = select_relevant_works(works, vacancy_context=state.get("vacancy_context", ""), limit=3)
-    work_facts = [w.to_fact() for w in relevant_works]
+    work_facts = [
+        w.to_fact(include_details=(idx < 2))
+        for idx, w in enumerate(relevant_works)
+    ]
     if not work_facts and portfolio_url:
         work_facts = [f"Портфолио: {portfolio_url}"]
 
