@@ -117,6 +117,37 @@ async def on_reset_session_command(event: events.NewMessage.Event) -> None:
     await event.reply(f"🧹 Память диалога и кэш для @{TARGET_BOT} полностью сброшены.")
 
 
+@client.on(events.NewMessage(chats="me", pattern=r"^/export\b"))
+async def on_export_battle_log_command(event: events.NewMessage.Event) -> None:
+    entity = await client.get_entity(TARGET_BOT)
+    messages = await client.get_messages(entity, limit=60)
+
+    session_messages = []
+    for m in messages:
+        text = (m.raw_text or "").strip()
+        if not text:
+            continue
+        session_messages.append(m)
+        if not m.out and "на связи гигарекрутер сбера" in text.lower():
+            break
+
+    lines: list[str] = ["## 🎭 Боевой лог последнего чата: \n"]
+    for m in reversed(session_messages):
+        text = (m.raw_text or "").strip()
+        author = "🦾 HR-Bot Autopilot (GigaChat):" if m.out else "🤖 ГигаРекрутер:"
+        quoted = "\n".join(f"> {line}" for line in text.splitlines())
+        lines.append(f"> **{author}**\n{quoted}\n\n---\n")
+
+    md_output = "\n".join(lines)
+    with open("battle_log.md", "w", encoding="utf-8") as f:
+        f.write(md_output)
+
+    await event.reply(
+        f"📜 Последний диалог ({len(session_messages)} сообщ., от «На связи ГигаРекрутер Сбера») "
+        "сохранён в `battle_log.md`!"
+    )
+
+
 async def _main() -> None:
     print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")
     await client.start()
