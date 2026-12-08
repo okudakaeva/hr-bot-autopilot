@@ -76,22 +76,30 @@ async def test_handle_bot_message_sends_draft_to_saved_messages(monkeypatch):
     assert len(saved_messages) == 1
     assert saved_messages[0].startswith("me:")
     assert "300 000 руб." in saved_messages[0]
+
     
 @pytest.mark.asyncio
 async def test_export_battle_log_command_extracts_only_latest_session(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
     monkeypatch.chdir(tmp_path)
     replies: list[str] = []
 
     class DummyMsg:
-        def __init__(self, text: str, out: bool):
+        def __init__(self, text: str, out: bool, dt: datetime):
             self.raw_text = text
             self.out = out
+            self.date = dt
+
+    t_start = datetime(2026, 12, 8, 10, 30, tzinfo=timezone.utc)
+    t_mid = datetime(2026, 12, 8, 10, 35, tzinfo=timezone.utc)
+    t_end = datetime(2026, 12, 8, 10, 41, tzinfo=timezone.utc)
 
     history = [
-        DummyMsg("Сводка первичного скрининга: вопросов 2. Вопросов больше нет.", out=True),
-        DummyMsg("Остались ли у Вас вопросы?", out=False),
-        DummyMsg("На связи ГигаРекрутер Сбера! Вы готовы начать?", out=False),
-        DummyMsg("Старый диалог, который не должен попасть в экспорт", out=False),
+        DummyMsg("Сводка первичного скрининга: вопросов 2. Вопросов больше нет.", out=True, dt=t_end),
+        DummyMsg("Остались ли у Вас вопросы?", out=False, dt=t_mid),
+        DummyMsg("На связи ГигаРекрутер Сбера! Вы готовы начать?", out=False, dt=t_start),
+        DummyMsg("Старый диалог, который не должен попасть в экспорт", out=False, dt=t_start),
     ]
 
     async def fake_get_entity(_target):
@@ -109,7 +117,11 @@ async def test_export_battle_log_command_extracts_only_latest_session(tmp_path, 
 
     await tg_mod.on_export_battle_log_command(DummyEvent())
 
-    exported_file = tmp_path / "battle_log.md"
+    start_local = t_start.astimezone()
+    end_local = t_end.astimezone()
+    expected_name = f"chat_{start_local:%Y-%m-%d}_{start_local:%H.%M}-{end_local:%H.%M}.md"
+
+    exported_file = tmp_path / expected_name
     assert exported_file.exists()
     content = exported_file.read_text(encoding="utf-8")
     assert "На связи ГигаРекрутер Сбера!" in content
@@ -117,3 +129,4 @@ async def test_export_battle_log_command_extracts_only_latest_session(tmp_path, 
     assert "Старый диалог" not in content
     assert len(replies) == 1
     assert "3 сообщ." in replies[0]
+    assert expected_name in replies[0]

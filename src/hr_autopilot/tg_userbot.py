@@ -131,20 +131,34 @@ async def on_export_battle_log_command(event: events.NewMessage.Event) -> None:
         if not m.out and "на связи гигарекрутер сбера" in text.lower():
             break
 
-    lines: list[str] = ["## 🎭 Боевой лог последнего чата: \n"]
-    for m in reversed(session_messages):
+    chronological = list(reversed(session_messages))
+    first_dt = getattr(chronological[0], "date", None) if chronological else None
+    last_dt = getattr(chronological[-1], "date", None) if chronological else None
+
+    if first_dt and last_dt:
+        start_local = first_dt.astimezone()
+        end_local = last_dt.astimezone()
+        filename = (
+            f"chat_{start_local:%Y-%m-%d}_"
+            f"{start_local:%H.%M}-{end_local:%H.%M}.md"
+        )
+    else:
+        filename = "chat_export.md"
+
+    lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
+    for m in chronological:
         text = (m.raw_text or "").strip()
         author = "🦾 HR-Bot Autopilot (GigaChat):" if m.out else "🤖 ГигаРекрутер:"
         quoted = "\n".join(f"> {line}" for line in text.splitlines())
         lines.append(f"> **{author}**\n{quoted}\n\n---\n")
 
     md_output = "\n".join(lines)
-    with open("battle_log.md", "w", encoding="utf-8") as f:
+    with open(filename, "w", encoding="utf-8") as f:
         f.write(md_output)
 
     await event.reply(
-        f"📜 Последний диалог ({len(session_messages)} сообщ., от «На связи ГигаРекрутер Сбера») "
-        "сохранён в `battle_log.md`!"
+        f"📜 Последний диалог ({len(chronological)} сообщ., от «На связи ГигаРекрутер Сбера») "
+        f"сохранён в `{filename}`!"
     )
 
 
