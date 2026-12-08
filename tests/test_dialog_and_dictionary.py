@@ -32,10 +32,10 @@ async def test_session_manager_reset_dialog_memory_clears_question_counters(monk
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     manager = ScreeningSessionManager()
 
-    async def fake_fetch(_profile: dict):
+    async def fake_works(force_refresh: bool = False):
         return []
 
-    monkeypatch.setattr("hr_autopilot.dialog_service.fetch_portfolio_works", fake_fetch)
+    monkeypatch.setattr(manager, "get_portfolio_works", fake_works)
 
     r1 = await manager.process_bot_message("Расскажите про ваш стек на Python?", chat_id=909)
     assert r1["total_questions"] == 1

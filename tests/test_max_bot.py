@@ -14,8 +14,13 @@ def test_resolve_ssl_verify_uses_custom_ca_bundle(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_max_bot_ignores_service_messages_without_sending():
+async def test_max_bot_ignores_service_messages_without_sending(monkeypatch):
     sent_calls: list[dict] = []
+
+    async def fake_works(force_refresh: bool = False):
+        return []
+
+    monkeypatch.setattr(max_mod.session_manager, "get_portfolio_works", fake_works)
 
     class DummyClient:
         async def post(self, url, **kwargs):
