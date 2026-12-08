@@ -32,30 +32,30 @@ async def _try_rate_bot_message(message) -> bool:
         return False
 
     flat_texts = [(btn.text or "").strip() for row in buttons for btn in row]
-    has_scale = any(t.startswith("1") for t in flat_texts) and any(t.startswith("5") for t in flat_texts)
-    if not has_scale:
+    has_digit_scale = any(t.startswith("1") for t in flat_texts) and any(t.startswith("5") for t in flat_texts)
+    has_star_scale = len(flat_texts) >= 5 and all(("★" in t or "⭐" in t) for t in flat_texts[:5])
+    if not (has_digit_scale or has_star_scale):
         return False
 
     for r_idx, row in enumerate(buttons):
         for c_idx, btn in enumerate(row):
             btn_text = (btn.text or "").strip()
-            if btn_text == "2" or btn_text.startswith("2 ") or btn_text.startswith("2⭐"):
+            star_count = btn_text.count("★") + btn_text.count("⭐")
+            if btn_text == "2" or btn_text.startswith("2 ") or btn_text.startswith("2⭐") or star_count == 2:
                 await asyncio.sleep(random.uniform(1.5, 3.0))
                 await message.click(r_idx, c_idx)
                 return True
     return False
 
 
-@client.on(events.NewMessage(from_users=TARGET_BOT))
-async def on_hr_bot_message(event: events.NewMessage.Event) -> None:
-    text = (event.raw_text or "").strip()
-    chat_id = event.chat_id
-    if not text or chat_id is None:
+async def _handle_bot_message(message, chat_id: int) -> None:
+    text = (message.raw_text or "").strip()
+    if not text:
         return
 
     print(f"\n📩 [Входящий от @{TARGET_BOT}]: {text}")
 
-    if await _try_rate_bot_message(event.message):
+    if await _try_rate_bot_message(message):
         print(f"⭐ [Автооценка]: поставлена оценка '2' в чате {chat_id}")
 
     result = await session_manager.process_bot_message(text, chat_id=chat_id)
@@ -72,7 +72,7 @@ async def on_hr_bot_message(event: events.NewMessage.Event) -> None:
         print(f"⏳ [Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
         await asyncio.sleep(read_delay)
         await _simulate_human_typing(chat_id, typing_delay)
-        await event.respond(reply, link_preview=False)
+        await message.respond(reply, link_preview=False)
         print(f"🚀 [Отправлено в чат]: {reply}")
     else:
         await client.send_message(
@@ -83,6 +83,24 @@ async def on_hr_bot_message(event: events.NewMessage.Event) -> None:
         print("📌 [Черновик отправлен в Избранное]")
 
 
+@client.on(events.NewMessage(from_users=TARGET_BOT))
+async def on_hr_bot_message(event: events.NewMessage.Event) -> None:
+    if event.chat_id is not None:
+        await _handle_bot_message(event.message, event.chat_id)
+
+
+@client.on(events.NewMessage(chats="me", pattern=r"^/last\b"))
+async def on_process_last_message_command(event: events.NewMessage.Event) -> None:
+    entity = await client.get_entity(TARGET_BOT)
+    messages = await client.get_messages(entity, limit=5)
+    last_bot_msg = next((m for m in messages if not m.out and (m.raw_text or "").strip()), None)
+    if not last_bot_msg:
+        await event.reply(f"⚠️ Не нашла входящих сообщений от @{TARGET_BOT}.")
+        return
+    await event.reply(f"▶️ Подхватываю последнее сообщение от @{TARGET_BOT}...")
+    await _handle_bot_message(last_bot_msg, entity.id)
+
+
 @client.on(events.NewMessage(chats="me", pattern=r"^/refresh\b"))
 async def on_refresh_portfolio_command(event: events.NewMessage.Event) -> None:
     session_manager.invalidate_portfolio_cache()
@@ -90,7 +108,7 @@ async def on_refresh_portfolio_command(event: events.NewMessage.Event) -> None:
     titles = ", ".join(w.title for w in works) or "пусто"
     await event.reply(f"🔄 Кэш портфолио обновлён ({len(works)} работ): {titles}")
 
-    
+
 @client.on(events.NewMessage(chats="me", pattern=r"^/reset\b"))
 async def on_reset_session_command(event: events.NewMessage.Event) -> None:
     entity = await client.get_entity(TARGET_BOT)
@@ -99,7 +117,17 @@ async def on_reset_session_command(event: events.NewMessage.Event) -> None:
     await event.reply(f"🧹 Память диалога и кэш для @{TARGET_BOT} полностью сброшены.")
 
 
-if __name__ == "__main__":
+async def _main() -> None:
     print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")
-    client.start()
-    client.run_until_disconnected()
+    await client.start()
+    try:
+        await client.run_until_disconnected()
+    finally:
+        await client.disconnect()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(_main())
+    except KeyboardInterrupt:
+        print("\n🛑 HR-Bot Autopilot остановлен пользователем.")

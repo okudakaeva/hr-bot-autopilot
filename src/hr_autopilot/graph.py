@@ -548,6 +548,26 @@ def guardrails_node(state: AgentState) -> dict:
             "passed_guardrails": False,
             "guardrail_feedback": "Убери грубую лексику и сформулируй ответ строго в деловом тоне.",
         }
+        
+    profile = state.get("profile", {})
+    allowed_urls: set[str] = set()
+    if profile.get("portfolio_profile"):
+        allowed_urls.add(str(profile["portfolio_profile"]).strip().rstrip("/").lower())
+    for raw_val in profile.get("portfolio_links", {}).values():
+        for m in URL_MASK_PATTERN.findall(str(raw_val)):
+            allowed_urls.add(m.rstrip(").,;/").lower())
+
+    if allowed_urls:
+        for found_url in URL_MASK_PATTERN.findall(reply):
+            norm = found_url.rstrip(").,;/").lower()
+            if norm not in allowed_urls:
+                return {
+                    "passed_guardrails": False,
+                    "guardrail_feedback": (
+                        f"Запрещено выдумывать ссылки ({found_url})! "
+                        f"Используй строго ссылки из профиля: {', '.join(sorted(allowed_urls))}"
+                    ),
+                }
 
     return {"passed_guardrails": True, "guardrail_feedback": ""}
 
@@ -556,10 +576,27 @@ def commit_turn_node(state: AgentState) -> dict:
     if state["intent"] == QuestionIntent.IGNORE:
         return {"revision_count": 0, "guardrail_feedback": ""}
 
+    profile = state.get("profile", {})
+    fallback_url = str(profile.get("portfolio_profile", "")).strip()
+    allowed_urls: set[str] = set()
+    if fallback_url:
+        allowed_urls.add(fallback_url.rstrip("/").lower())
+    for raw_val in profile.get("portfolio_links", {}).values():
+        for m in URL_MASK_PATTERN.findall(str(raw_val)):
+            allowed_urls.add(m.rstrip(").,;/").lower())
+
+    clean_reply = state["draft_reply"].strip()
+    if allowed_urls and fallback_url:
+        clean_reply = URL_MASK_PATTERN.sub(
+            lambda m: m.group(0) if m.group(0).rstrip(").,;/").lower() in allowed_urls else fallback_url,
+            clean_reply,
+        )
+
     history = list(state.get("dialog_history", []))
     history.append(f"HR: {state['bot_message'].strip()}")
-    history.append(f"Кандидат: {state['draft_reply'].strip()}")
+    history.append(f"Кандидат: {clean_reply}")
     return {
+        "draft_reply": clean_reply,
         "dialog_history": history[-MAX_HISTORY_ENTRIES:],
         "revision_count": 0,
         "guardrail_feedback": "",

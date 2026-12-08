@@ -3,6 +3,7 @@ import os
 import httpx
 from dotenv import load_dotenv
 from hr_autopilot.dialog_service import ScreeningSessionManager, estimate_human_delays
+from hr_autopilot.schemas import QuestionIntent
 
 load_dotenv()
 
@@ -52,8 +53,23 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
     if not text or not chat_id:
         return
 
+    if text.startswith("/reset"):
+        session_manager.reset_dialog_memory(chat_id)
+        session_manager.invalidate_portfolio_cache()
+        await client.post(
+            f"{MAX_API_BASE}/messages",
+            headers={"Authorization": token},
+            params={"chat_id": chat_id},
+            json={"text": "🧹 Память диалога и кэш портфолио сброшены."},
+        )
+        return
+
     result = await session_manager.process_bot_message(text, chat_id=chat_id)
-    reply = result["draft_reply"]
+    reply = result["draft_reply"].strip()
+
+    if result["intent"] == QuestionIntent.IGNORE or not reply:
+        print(f"⏭ [MAX Игнор технической заглушки] Intent={result['intent'].value}")
+        return
 
     read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
     await asyncio.sleep(read_delay)
@@ -70,6 +86,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
 async def run_max_polling() -> None:
     token = os.environ["MAX_BOT_TOKEN"]
     marker: int | None = None
+    print("🤖 MAX Bot Autopilot запущен...")
     async with httpx.AsyncClient(timeout=40.0, verify=_resolve_ssl_verify()) as client:
         while True:
             try:
@@ -88,10 +105,15 @@ async def run_max_polling() -> None:
                 marker = payload.get("marker", marker)
                 for upd in payload.get("updates", []):
                     asyncio.create_task(_process_update(client, token, upd))
+            except asyncio.CancelledError:
+                break
             except Exception as exc:
                 print(f"[MAX POLLING ERROR]: {type(exc).__name__}: {exc}")
                 await asyncio.sleep(3.0)
 
 
 if __name__ == "__main__":
-    asyncio.run(run_max_polling())
+    try:
+        asyncio.run(run_max_polling())
+    except KeyboardInterrupt:
+        print("\n🛑 MAX Bot Autopilot остановлен пользователем.")

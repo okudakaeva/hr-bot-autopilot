@@ -2,15 +2,17 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 import hr_autopilot.graph as graph_mod
-from hr_autopilot.api import app
+from hr_autopilot.api import app, session_manager
 
 client = TestClient(app)
 
 
 @pytest.fixture
 def isolated_templates(monkeypatch):
+    example_profile = graph_mod.load_profile(graph_mod.EXAMPLE_PROFILE_PATH)
     monkeypatch.setattr(graph_mod, "PROFILE_PATH", graph_mod.EXAMPLE_PROFILE_PATH)
     monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
+    monkeypatch.setattr(session_manager, "profile", example_profile)
     monkeypatch.setattr(app.state, "skip_net", True, raising=False)
 
     async def fake_works(force_refresh: bool = False):
