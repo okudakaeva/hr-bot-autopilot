@@ -7,7 +7,7 @@ data/candidate_profile.json
 data/prompts.json
 data/slang_dictionary.json
 *.txt
-battle_log.md
+chat_*.md
 
 .venv/
 venv/
