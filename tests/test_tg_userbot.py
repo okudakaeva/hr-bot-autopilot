@@ -1,3 +1,7 @@
+import os
+os.environ.setdefault("TG_API_ID", "123456")
+os.environ.setdefault("TG_API_HASH", "0123456789abcdef0123456789abcdef")
+
 import pytest
 import hr_autopilot.tg_userbot as tg_mod
 from hr_autopilot.schemas import QuestionIntent
