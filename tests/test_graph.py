@@ -300,3 +300,35 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
     assert "ДУШНИЛА ДЕТЕКТЕД" in r5["draft_reply"]
     assert "академическо-энциклопедический допрос" in r5["draft_reply"]
     assert "чёрный ящик" in r5["draft_reply"]
+
+
+@pytest.mark.asyncio
+async def test_universal_domain_keywords_support_non_it_profile():
+    designer_profile = {
+        "name": "Анна Дизайнер",
+        "experience_years": 6,
+        "work_format": "Удалёнка",
+        "salary_expectation_net": "220 000 руб.",
+        "core_stack": ["Figma", "Design Tokens", "Prototyping"],
+        "domain_keywords": ["ui-kit", "исследован", "типографик", "макет"],
+        "key_achievements": ["Собрала дизайн-систему с нуля"],
+    }
+    graph = build_screening_graph()
+    res = await graph.ainvoke(
+        {
+            "bot_message": "Расскажите, как вы развивали ui-kit и проводили исследования?",
+            "vacancy_context": "Product Designer",
+            "profile": designer_profile,
+            "portfolio_works": [],
+            "intent": QuestionIntent.UNKNOWN,
+            "context_facts": [],
+            "draft_reply": "",
+            "passed_guardrails": False,
+            "guardrail_feedback": "",
+            "revision_count": 0,
+        },
+        config={"configurable": {"thread_id": "designer-thread"}},
+    )
+    assert res["intent"] == QuestionIntent.TECH_STACK
+    assert "Figma" in res["draft_reply"]
+    assert res["passed_guardrails"] is True

@@ -53,6 +53,7 @@ class AgentState(TypedDict):
     vacancy_context: str
     profile: dict
     portfolio_works: list[PortfolioWork]
+    compressed_facts: list[str]
     dialog_history: list[str]
     evasion_count: int
     total_questions: int

@@ -20,8 +20,6 @@ from hr_autopilot.dictionary import (
     ACCUSATIVE_TRIGGERS,
     INSTRUMENTAL_TRIGGERS,
     PREPOSITIONAL_TRIGGERS,
-    STUFFINESS_DIAGNOSIS,
-    BLACK_BOX_EPILOGUE,
     load_slang_dictionary,
 )
 from hr_autopilot.schemas import AgentState, QuestionIntent
@@ -109,6 +107,16 @@ def _build_diagnostic_audit(
     tech_quiz_count: int,
     stuffiness_detected: bool,
 ) -> str:
+    prompts = load_prompts()
+    stuffiness_text = prompts.get(
+        "stuffiness_diagnosis",
+        "ДУШНИЛА ДЕТЕКТЕД: Зафиксирован избыточный энциклопедический допрос на этапе первичного скрининга.",
+    )
+    epilogue_text = prompts.get(
+        "epilogue",
+        "Получается односторонний «чёрный ящик» без достоверных сведений о вакансии. Вопросов больше нет, всего доброго.",
+    )
+
     if stuffiness_detected:
         tone = "формально-вежливый энциклопедический допрос с односторонним сбором данных"
         goal_alignment = (
@@ -133,9 +141,8 @@ def _build_diagnostic_audit(
         "но достоверные сведения об условиях, процессах и нагрузке не предоставлены.",
     ]
     if stuffiness_detected:
-        lines.append(f"- {STUFFINESS_DIAGNOSIS}")
-    lines.append(BLACK_BOX_EPILOGUE)
-    lines.append("Вопросов больше нет, всего доброго.")
+        lines.append(f"- {stuffiness_text}")
+    lines.append(epilogue_text)
     return "\n".join(lines)
 
 
@@ -203,11 +210,62 @@ async def _generate_with_llm(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=0.3,
-        max_tokens=6000,
+        temperature=0.35,
+        max_tokens=1500,
         extra_body={"provider": {"sort": "price"}},
     )
     return (response.choices[0].message.content or "").strip()
+
+
+async def compress_portfolio_facts(
+    profile: dict,
+    portfolio_works: list,
+    vacancy_context: str = "",
+) -> list[str]:
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    if not api_key:
+        return []
+
+    raw_works = "\n\n".join(w.to_fact(include_details=True) for w in portfolio_works[:4])
+    if not raw_works.strip() and not vacancy_context.strip():
+        return []
+
+    extract_prompt = (
+        "Извлеки 8-10 кратких, точных фактов об опыте, проектах и навыках кандидата, "
+        "наиболее релевантных указанной вакансии. Запрещено выдумывать факты, которых нет в исходных данных. "
+        "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
+    )
+    user_payload = (
+        f"Вакансия:\n{vacancy_context[:2500]}\n\n"
+        f"Профиль кандидата: стек={', '.join(profile.get('core_stack', []))}; "
+        f"достижения={'; '.join(profile.get('key_achievements', []))}\n\n"
+        f"Портфолио и документация:\n{raw_works[:6000]}"
+    )
+
+    try:
+        base_url = os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1")
+        client = _get_llm_client(api_key, base_url)
+        response = await client.chat.completions.create(
+            model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
+            messages=[
+                {"role": "system", "content": extract_prompt},
+                {"role": "user", "content": user_payload},
+            ],
+            temperature=0.1,
+            max_tokens=1500,
+            extra_body={"provider": {"sort": "price"}},
+        )
+        raw_text = (response.choices[0].message.content or "").strip()
+        json_match = re.search(r"\[.*\]", raw_text, flags=re.S)
+        if not json_match:
+            return []
+        parsed = json.loads(json_match.group(0))
+        if isinstance(parsed, list):
+            return [str(item).strip() for item in parsed if str(item).strip()][:8]
+    except Exception as exc:
+        print(f"[FACT EXTRACTION ERROR]: {type(exc).__name__}: {exc}")
+
+    return []
 
 
 def classify_node(state: AgentState) -> dict:
@@ -254,10 +312,12 @@ def classify_node(state: AgentState) -> dict:
             break
 
     if detected_intent is None:
-        core_stack = state.get("profile", {}).get("core_stack", [])
-        for tech in core_stack:
-            clean_tech = re.sub(r"\s*\([^)]*\)", "", tech).strip().lower()
-            if len(clean_tech) >= 2 and re.search(rf"(?<!\w){re.escape(clean_tech)}(?!\w)", text_lower):
+        profile_cfg = state.get("profile", {})
+        core_stack = profile_cfg.get("core_stack", [])
+        domain_keywords = profile_cfg.get("domain_keywords", [])
+        for tech in [*core_stack, *domain_keywords]:
+            clean_tech = re.sub(r"\s*\([^)]*\)", "", str(tech)).strip().lower()
+            if len(clean_tech) >= 2 and re.search(rf"(?<!\w){re.escape(clean_tech)}", text_lower):
                 detected_intent = QuestionIntent.TECH_STACK
                 break
 
@@ -310,25 +370,29 @@ def retrieve_node(state: AgentState) -> dict:
     portfolio_url = profile.get("portfolio_profile", "")
     history_blob = "\n".join(state.get("dialog_history", []))
 
-    works = state.get("portfolio_works") or build_manual_works_from_profile(profile)
-    relevant_works = select_relevant_works(works, vacancy_context=state.get("vacancy_context", ""), limit=3)
+    compressed_facts = state.get("compressed_facts") or []
+    if compressed_facts:
+        work_facts = list(compressed_facts)
+    else:
+        works = state.get("portfolio_works") or build_manual_works_from_profile(profile)
+        relevant_works = select_relevant_works(works, vacancy_context=state.get("vacancy_context", ""), limit=3)
 
-    doc_query = f"{state['bot_message']} {state.get('vacancy_context', '')}".strip()
-    work_facts: list[str] = []
-    for idx, w in enumerate(relevant_works):
-        header = w.to_fact(include_details=False)
-        if w.url and w.url in history_blob:
-            header = header.replace(f" ({w.url})", "")
-        if idx < 2 and w.details:
-            focused_details = extract_relevant_doc_sections(w.details, query=doc_query, max_sections=2)
-            if focused_details:
-                header = f"{header}\nКлючевые разделы документации:\n{focused_details}"
-        work_facts.append(header)
+        doc_query = f"{state['bot_message']} {state.get('vacancy_context', '')}".strip()
+        work_facts = []
+        for idx, w in enumerate(relevant_works):
+            header = w.to_fact(include_details=False)
+            if w.url and w.url in history_blob:
+                header = header.replace(f" ({w.url})", "")
+            if idx < 2 and w.details:
+                focused_details = extract_relevant_doc_sections(w.details, query=doc_query, max_sections=2)
+                if focused_details:
+                    header = f"{header}\nКлючевые разделы документации:\n{focused_details}"
+            work_facts.append(header)
 
     if not work_facts and portfolio_url and portfolio_url not in history_blob:
         work_facts = [f"Портфолио: {portfolio_url}"]
 
-    probe_facts = list(profile["red_flags_to_probe"])
+    probe_facts = list(profile.get("red_flags_to_probe", []))
     if intent == QuestionIntent.CANDIDATE_QUESTIONS and evasion_count == 0:
         probe_facts.insert(
             0,
@@ -347,23 +411,26 @@ def retrieve_node(state: AgentState) -> dict:
         "Если спрашивают про узкий инструмент, которого нет в списке, честно обозначь это и переведи фокус на смежный архитектурный опыт."
     )
 
+    achievements = profile.get("key_achievements", [])
+    core_stack = profile.get("core_stack", [])
+
     facts_map: dict[QuestionIntent, list[str]] = {
-        QuestionIntent.GREETING: [profile["work_format"]],
-        QuestionIntent.SALARY: [profile["salary_expectation_net"], profile["work_format"]],
-        QuestionIntent.MOTIVATION: [*profile["key_achievements"][:2], *work_facts[:2]],
-        QuestionIntent.FORMAL_CHECK: [profile["education"], *work_facts[:1]],
+        QuestionIntent.GREETING: [profile.get("work_format", "")],
+        QuestionIntent.SALARY: [profile.get("salary_expectation_net", ""), profile.get("work_format", "")],
+        QuestionIntent.MOTIVATION: [*achievements[:2], *work_facts[:2]],
+        QuestionIntent.FORMAL_CHECK: [profile.get("education", ""), *work_facts[:1]],
         QuestionIntent.TECH_STACK: [
             tech_grounding_hint,
-            f"Опыт: {profile['experience_years']}+ лет",
-            f"Стек: {', '.join(profile['core_stack'][:15])}",
-            *profile["key_achievements"][:3],
+            f"Опыт: {profile.get('experience_years', '')}+ лет",
+            f"Стек: {', '.join(core_stack[:15])}",
+            *achievements[:3],
             *work_facts,
         ],
         QuestionIntent.CANDIDATE_QUESTIONS: probe_facts,
         QuestionIntent.UNKNOWN: [
             tech_grounding_hint,
-            profile["work_format"],
-            *profile["key_achievements"][:2],
+            profile.get("work_format", ""),
+            *achievements[:2],
             *work_facts[:2],
         ],
     }

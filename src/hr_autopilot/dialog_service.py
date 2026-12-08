@@ -2,7 +2,7 @@ from collections import OrderedDict
 import random
 import time
 import uuid
-from hr_autopilot.graph import build_screening_graph, load_profile
+from hr_autopilot.graph import build_screening_graph, compress_portfolio_facts, load_profile
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.portfolio_loader import fetch_portfolio_works
 from hr_autopilot.schemas import QuestionIntent
@@ -75,6 +75,7 @@ class ScreeningSessionManager:
         self._vacancy_cache = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
         self._lookup_attempts = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
         self._portfolio_cache = _BoundedTTLCache(maxsize=4, ttl_seconds=cache_ttl_seconds)
+        self._facts_cache = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
 
     async def get_portfolio_works(self, force_refresh: bool = False) -> list:
         if not force_refresh:
@@ -122,6 +123,7 @@ class ScreeningSessionManager:
                 vacancy_context = vac.to_context() if vac else ""
 
         portfolio_works = await self.get_portfolio_works()
+        compressed_facts = await self.get_compressed_facts(chat_id, vacancy_context, portfolio_works)
         thread_id = f"chat:{chat_id}" if chat_id is not None else f"stateless:{uuid.uuid4()}"
         config = {"configurable": {"thread_id": thread_id}}
 
@@ -131,6 +133,7 @@ class ScreeningSessionManager:
                 "vacancy_context": vacancy_context,
                 "profile": self.profile,
                 "portfolio_works": portfolio_works,
+                "compressed_facts": compressed_facts,
                 "intent": QuestionIntent.UNKNOWN,
                 "context_facts": [],
                 "draft_reply": "",
@@ -143,3 +146,25 @@ class ScreeningSessionManager:
 
     def invalidate_portfolio_cache(self) -> None:
         self._portfolio_cache.clear()
+        self._facts_cache.clear()
+        
+    async def get_compressed_facts(
+        self,
+        chat_id: int | None,
+        vacancy_context: str,
+        portfolio_works: list,
+    ) -> list[str]:
+        if not portfolio_works and not vacancy_context.strip():
+            return []
+        if chat_id is not None:
+            cached = self._facts_cache.get(chat_id)
+            if cached is not None:
+                return cached
+        facts = await compress_portfolio_facts(
+            profile=self.profile,
+            portfolio_works=portfolio_works,
+            vacancy_context=vacancy_context,
+        )
+        if chat_id is not None and facts:
+            self._facts_cache[chat_id] = facts
+        return facts

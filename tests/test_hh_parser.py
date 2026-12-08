@@ -211,3 +211,36 @@ async def test_session_manager_tracks_dialog_history_and_evasion_per_chat(monkey
     r5 = await manager.process_bot_message("Здравствуйте!", chat_id=777)
     assert r5["evasion_count"] == 0
     assert len(r5["dialog_history"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_session_manager_compresses_and_caches_facts_once_per_session(monkeypatch):
+    import hr_autopilot.dialog_service as ds_mod
+    from hr_autopilot.schemas import PortfolioWork
+
+    extract_calls = 0
+
+    async def fake_resolve(msg: str) -> VacancyData | None:
+        return VacancyData(id="999", title="Frontend Architect", company="СБЕР")
+
+    async def fake_fetch(profile: dict) -> list[PortfolioWork]:
+        return [PortfolioWork(title="ui-engine", url="https://github.com", details="Canvas 2D и Web Components")]
+
+    async def fake_compress(profile: dict, portfolio_works: list, vacancy_context: str = "") -> list[str]:
+        nonlocal extract_calls
+        extract_calls += 1
+        return ["Спроектировала графический движок на Canvas 2D и Web Components без зависимостей"]
+
+    monkeypatch.setattr(ds_mod, "resolve_vacancy_from_message", fake_resolve)
+    monkeypatch.setattr(ds_mod, "fetch_portfolio_works", fake_fetch)
+    monkeypatch.setattr(ds_mod, "compress_portfolio_facts", fake_compress)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    manager = ScreeningSessionManager()
+
+    r1 = await manager.process_bot_message("Расскажите про ваш опыт с Canvas?", chat_id=505)
+    assert extract_calls == 1
+    assert any("Canvas 2D" in f for f in r1["context_facts"])
+
+    await manager.process_bot_message("А какой у вас стек по Web Components?", chat_id=505)
+    assert extract_calls == 1
