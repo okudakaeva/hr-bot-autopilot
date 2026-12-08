@@ -7,6 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import StateGraph, END
 from hr_autopilot.dictionary import (
     EVASION_PATTERN,
@@ -35,7 +36,7 @@ MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
 MAX_AUDIT_CHARS = 1600
 EVASION_THRESHOLD = 3
-TECH_QUIZ_THRESHOLD = 4
+TECH_QUIZ_THRESHOLD = 8
 MAX_HISTORY_ENTRIES = 12
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 PROFILE_PATH = DATA_DIR / "candidate_profile.json"
@@ -199,6 +200,7 @@ async def _generate_with_llm(
         f"{history_block}"
         f"Вопрос HR-бота: {bot_message}\n"
         f"Подтверждённые факты кандидата: {json.dumps(facts, ensure_ascii=False)}\n"
+        "Не повторяй ссылку на репозиторий, если она уже использовалась в предыдущем твоём ответе — бери другой релевантный проект из списка фактов."
         f"Сформулируй ответ кандидата.{retry_hint}"
     )
 
@@ -233,6 +235,7 @@ async def compress_portfolio_facts(
     extract_prompt = (
         "Извлеки 8-10 кратких, точных фактов об опыте, проектах и навыках кандидата, "
         "наиболее релевантных указанной вакансии. Запрещено выдумывать факты, которых нет в исходных данных. "
+        "Сохраняй точные URL-ссылки на репозитории из исходных данных, не заменяя логин автора."
         "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
     )
     user_payload = (
@@ -327,15 +330,19 @@ def classify_node(state: AgentState) -> dict:
     if detected_intent in (QuestionIntent.TECH_STACK, QuestionIntent.FORMAL_CHECK):
         new_tech_quiz = tech_quiz_count + 1
     else:
-        new_tech_quiz = 0
+        new_tech_quiz = tech_quiz_count
 
-    if new_tech_quiz >= TECH_QUIZ_THRESHOLD:
+    is_stuffiness = stuffiness_detected or (new_tech_quiz >= TECH_QUIZ_THRESHOLD)
+    is_interview_wrapup = bool(
+        re.search(r"(спасибо\s+за\s+интервью|передам\s+ваше\s+резюме)", text_lower)
+    )
+    if is_interview_wrapup or (detected_intent == QuestionIntent.CANDIDATE_QUESTIONS and is_stuffiness):
         return {
-            "intent": QuestionIntent.TECH_QUIZ_OVERLOAD,
+            "intent": QuestionIntent.TECH_QUIZ_OVERLOAD if is_stuffiness else QuestionIntent.CLOSING_AUDIT,
             "evasion_count": evasion_count,
             "total_questions": new_total,
             "tech_quiz_count": new_tech_quiz,
-            "stuffiness_detected": True,
+            "stuffiness_detected": is_stuffiness,
         }
 
     return {
@@ -343,7 +350,7 @@ def classify_node(state: AgentState) -> dict:
         "evasion_count": evasion_count,
         "total_questions": new_total,
         "tech_quiz_count": new_tech_quiz,
-        "stuffiness_detected": stuffiness_detected,
+        "stuffiness_detected": is_stuffiness,
     }
 
 
@@ -583,4 +590,9 @@ def build_screening_graph(checkpointer=None):
         {"revise": "draft", "commit": "commit"},
     )
     workflow.add_edge("commit", END)
-    return workflow.compile(checkpointer=checkpointer or MemorySaver())
+    default_saver = MemorySaver(
+        serde=JsonPlusSerializer(
+            allowed_msgpack_modules=[("hr_autopilot.schemas", "QuestionIntent"), ("hr_autopilot.schemas", "PortfolioWork")]
+        )
+    )
+    return workflow.compile(checkpointer=checkpointer or default_saver)

@@ -278,28 +278,31 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
     assert r1["intent"] == QuestionIntent.SALARY
     assert r1["tech_quiz_count"] == 0
 
-    r2 = await _run("С какими задачами на Python вы работали чаще всего?", graph=graph, thread_id=tid)
-    assert r2["intent"] == QuestionIntent.TECH_STACK
-    assert r2["tech_quiz_count"] == 1
+    tech_questions = [
+        "С какими задачами на Python вы работали чаще всего?",
+        "Приходилось ли вам работать с базой данных SQL?",
+        "Использовали ли вы Docker в своей работе?",
+        "Был ли у вас опыт интеграции языковых моделей и LLM через API?",
+        "Расскажите про ваш опыт проектирования архитектуру микросервисов?",
+        "Как вы настраивали CI/CD пайплайны в продакшне?",
+        "Какие фреймворки тестирования вы использовали в проектах?",
+        "Как вы оптимизировали производительность баз данных и API?",
+    ]
+    for idx, q in enumerate(tech_questions, start=1):
+        res = await _run(q, graph=graph, thread_id=tid)
+        assert res["intent"] == QuestionIntent.TECH_STACK
+        assert res["tech_quiz_count"] == idx
 
-    r3 = await _run("Приходилось ли вам работать с базой данных SQL?", graph=graph, thread_id=tid)
-    assert r3["intent"] == QuestionIntent.TECH_STACK
-    assert r3["tech_quiz_count"] == 2
-
-    r4 = await _run("Использовали ли вы Docker в своей работе?", graph=graph, thread_id=tid)
-    assert r4["intent"] == QuestionIntent.TECH_STACK
-    assert r4["tech_quiz_count"] == 3
-
-    r5 = await _run("Был ли у вас опыт интеграции языковых моделей и LLM через API?", graph=graph, thread_id=tid)
-    assert r5["intent"] == QuestionIntent.TECH_QUIZ_OVERLOAD
-    assert r5["stuffiness_detected"] is True
-    assert r5["total_questions"] == 5
-    assert r5["passed_guardrails"] is True
-    assert "Сводка первичного скрининга:" in r5["draft_reply"]
-    assert "Всего вопросов от HR-бота: 5." in r5["draft_reply"]
-    assert "ДУШНИЛА ДЕТЕКТЕД" in r5["draft_reply"]
-    assert "академическо-энциклопедический допрос" in r5["draft_reply"]
-    assert "чёрный ящик" in r5["draft_reply"]
+    final_res = await _run("Остались ли у Вас какие-либо вопросы ко мне?", graph=graph, thread_id=tid)
+    assert final_res["intent"] == QuestionIntent.TECH_QUIZ_OVERLOAD
+    assert final_res["stuffiness_detected"] is True
+    assert final_res["total_questions"] == 10
+    assert final_res["passed_guardrails"] is True
+    assert "Сводка первичного скрининга:" in final_res["draft_reply"]
+    assert "Всего вопросов от HR-бота: 10." in final_res["draft_reply"]
+    assert "ДУШНИЛА ДЕТЕКТЕД" in final_res["draft_reply"]
+    assert "академическо-энциклопедический допрос" in final_res["draft_reply"]
+    assert "чёрный ящик" in final_res["draft_reply"]
 
 
 @pytest.mark.asyncio
@@ -332,3 +335,20 @@ async def test_universal_domain_keywords_support_non_it_profile():
     assert res["intent"] == QuestionIntent.TECH_STACK
     assert "Figma" in res["draft_reply"]
     assert res["passed_guardrails"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "service_msg",
+    [
+        "Похоже, случилась небольшая техническая неполадка 🙏 Пожалуйста, попробуйте написать мне немного позже. Спасибо!",
+        "Вижу, что вы откликались на несколько вакансий. По какой из них вы хотели бы продолжить диалог?",
+        "Пожалуйста, оцените мою работу!",
+    ],
+)
+async def test_service_and_rating_messages_are_ignored_without_incrementing_questions(service_msg: str):
+    graph = build_screening_graph()
+    res = await _run(service_msg, graph=graph, thread_id=f"ignore-{hash(service_msg)}")
+    assert res["intent"] == QuestionIntent.IGNORE
+    assert res["draft_reply"] == ""
+    assert res["total_questions"] == 0

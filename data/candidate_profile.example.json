@@ -6,7 +6,7 @@
   "education": "Высшее техническое / подтверждено коммерческим опытом разработки",
   "portfolio_profile": "https://github.com",
   "portfolio_links": {
-    "hr-bot-autopilot": "https://github.com (LangGraph, Pydantic v2, FastAPI, GigaChat API)"
+    "project": "https://github.com (LangGraph, Pydantic v2, FastAPI, GigaChat API)"
   },
   "core_stack": [
     "TypeScript",

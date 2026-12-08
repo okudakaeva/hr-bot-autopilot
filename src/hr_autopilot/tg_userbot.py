@@ -90,6 +90,14 @@ async def on_refresh_portfolio_command(event: events.NewMessage.Event) -> None:
     titles = ", ".join(w.title for w in works) or "пусто"
     await event.reply(f"🔄 Кэш портфолио обновлён ({len(works)} работ): {titles}")
 
+    
+@client.on(events.NewMessage(chats="me", pattern=r"^/reset\b"))
+async def on_reset_session_command(event: events.NewMessage.Event) -> None:
+    entity = await client.get_entity(TARGET_BOT)
+    session_manager.reset_dialog_memory(entity.id)
+    session_manager.invalidate_portfolio_cache()
+    await event.reply(f"🧹 Память диалога и кэш для @{TARGET_BOT} полностью сброшены.")
+
 
 if __name__ == "__main__":
     print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")

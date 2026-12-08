@@ -16,7 +16,10 @@ KEYBOARD_WHITELIST = re.compile(
 
 IGNORE_PATTERN = re.compile(
     r"(пока\s+можно\s+ничего\s+не\s+писать|поделились\s+контактом|"
-    r"не\s+нашли\s+откликов|диалог\s+по\s+вакансии\s+завершился)",
+    r"не\s+нашли\s+откликов|диалог\s+по\s+вакансии\s+завершился|"
+    r"техническая\s+неполадка|попробуйте\s+написать\s+мне\s+немного\s+позже|"
+    r"по\s+какой\s+из\s+них\s+вы\s+хотели\s+бы\s+продолжить\s+диалог|"
+    r"пожалуйста,\s+оцените\s+мою\s+работу)",
     re.IGNORECASE,
 )
 
@@ -27,6 +30,13 @@ EVASION_PATTERN = re.compile(
 )
 
 INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
+    (
+        QuestionIntent.GREETING,
+        re.compile(
+            r"(удобно\s+ли|готовы\s+ответить|начн[её]м|пообщаться|пару\s+вопросов|уделить\s+время)",
+            re.IGNORECASE,
+        ),
+    ),
     (
         QuestionIntent.CANDIDATE_QUESTIONS,
         re.compile(
@@ -62,13 +72,6 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
         re.compile(
             r"(опыт|стек|навык|архитектур|коммерческ|разработ|проектирован|"
             r"инструмент|фреймворк|баз(?:а|ы|е|у|ой|ою|ах|ами|ам)?\s+данных|продакшн|prod|портфолио|кейс|проект|продукт)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        QuestionIntent.GREETING,
-        re.compile(
-            r"(удобно\s+ли|готовы\s+ответить|начн[её]м|пообщаться|пару\s+вопросов|уделить\s+время)",
             re.IGNORECASE,
         ),
     ),
