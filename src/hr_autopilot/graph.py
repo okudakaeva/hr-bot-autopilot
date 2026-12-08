@@ -20,6 +20,8 @@ from hr_autopilot.dictionary import (
     ACCUSATIVE_TRIGGERS,
     INSTRUMENTAL_TRIGGERS,
     PREPOSITIONAL_TRIGGERS,
+    STUFFINESS_DIAGNOSIS,
+    BLACK_BOX_EPILOGUE,
     load_slang_dictionary,
 )
 from hr_autopilot.schemas import AgentState, QuestionIntent
@@ -33,7 +35,9 @@ MIN_REPLY_CHARS = 20
 MIN_REPLY_WORDS = 3
 MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
+MAX_AUDIT_CHARS = 1600
 EVASION_THRESHOLD = 3
+TECH_QUIZ_THRESHOLD = 4
 MAX_HISTORY_ENTRIES = 12
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 PROFILE_PATH = DATA_DIR / "candidate_profile.json"
@@ -63,7 +67,7 @@ def _inflect_slang(
     return forms[0]
 
 
-def _transliterate_it_terms(text: str, rare_prob: float | None = None) -> str:
+def _transliterate_terms(text: str, rare_prob: float | None = None) -> str:
     if rare_prob is None:
         rare_prob = float(os.getenv("HUMANIZE_SLANG_RARE_PROB", "0.35"))
 
@@ -97,6 +101,42 @@ def _transliterate_it_terms(text: str, rare_prob: float | None = None) -> str:
         masked = masked.replace(f"__URL_TOKEN_{idx}__", original_url)
 
     return masked
+
+
+def _build_diagnostic_audit(
+    total_questions: int,
+    evasion_count: int,
+    tech_quiz_count: int,
+    stuffiness_detected: bool,
+) -> str:
+    if stuffiness_detected:
+        tone = "формально-вежливый энциклопедический допрос с односторонним сбором данных"
+        goal_alignment = (
+            f"низкое (задано {total_questions} вопросов, из них {tech_quiz_count} технических/формальных — "
+            "попытка провести экзамен по верхушкам вместо проверки базовых условий на входе)"
+        )
+    elif evasion_count > 0:
+        tone = "уклончиво-шаблонный, без конкретики по условиям"
+        goal_alignment = (
+            f"низкое (задано {total_questions} вопросов со стороны бота при {evasion_count} уклонениях от встречных вопросов кандидата)"
+        )
+    else:
+        tone = "деловой, но асимметричный по раскрытию условий"
+        goal_alignment = f"частичное (задано {total_questions} вопросов на первичном этапе)"
+
+    lines = [
+        "Сводка первичного скрининга:",
+        f"- Всего вопросов от HR-бота: {total_questions}.",
+        f"- Тон диалога: {tone}.",
+        f"- Соответствие целям первичного отбора: {goal_alignment}.",
+        "- Вывод (Чёрный ящик): налицо односторонняя асимметрия — от кандидата требуют раскрыть стек и опыт на входе, "
+        "но достоверные сведения об условиях, процессах и нагрузке не предоставлены.",
+    ]
+    if stuffiness_detected:
+        lines.append(f"- {STUFFINESS_DIAGNOSIS}")
+    lines.append(BLACK_BOX_EPILOGUE)
+    lines.append("Вопросов больше нет, всего доброго.")
+    return "\n".join(lines)
 
 
 @lru_cache(maxsize=4)
@@ -174,27 +214,77 @@ def classify_node(state: AgentState) -> dict:
     text = state["bot_message"]
     text_lower = text.lower()
     evasion_count = state.get("evasion_count", 0)
+    total_questions = state.get("total_questions", 0)
+    tech_quiz_count = state.get("tech_quiz_count", 0)
+    stuffiness_detected = state.get("stuffiness_detected", False)
 
     if IGNORE_PATTERN.search(text):
-        return {"intent": QuestionIntent.IGNORE, "evasion_count": evasion_count}
+        return {
+            "intent": QuestionIntent.IGNORE,
+            "evasion_count": evasion_count,
+            "total_questions": total_questions,
+            "tech_quiz_count": tech_quiz_count,
+            "stuffiness_detected": stuffiness_detected,
+        }
+
+    new_total = total_questions + 1
 
     if EVASION_PATTERN.search(text):
         new_evasion = evasion_count + 1
         if new_evasion >= EVASION_THRESHOLD:
-            return {"intent": QuestionIntent.CLOSING_AUDIT, "evasion_count": new_evasion}
-        return {"intent": QuestionIntent.CANDIDATE_QUESTIONS, "evasion_count": new_evasion}
+            return {
+                "intent": QuestionIntent.CLOSING_AUDIT,
+                "evasion_count": new_evasion,
+                "total_questions": new_total,
+                "tech_quiz_count": tech_quiz_count,
+                "stuffiness_detected": stuffiness_detected,
+            }
+        return {
+            "intent": QuestionIntent.CANDIDATE_QUESTIONS,
+            "evasion_count": new_evasion,
+            "total_questions": new_total,
+            "tech_quiz_count": tech_quiz_count,
+            "stuffiness_detected": stuffiness_detected,
+        }
 
+    detected_intent: QuestionIntent | None = None
     for intent, pattern in INTENT_PATTERNS:
         if pattern.search(text):
-            return {"intent": intent, "evasion_count": evasion_count}
+            detected_intent = intent
+            break
 
-    core_stack = state.get("profile", {}).get("core_stack", [])
-    for tech in core_stack:
-        clean_tech = re.sub(r"\s*\([^)]*\)", "", tech).strip().lower()
-        if len(clean_tech) >= 2 and re.search(rf"(?<!\w){re.escape(clean_tech)}(?!\w)", text_lower):
-            return {"intent": QuestionIntent.TECH_STACK, "evasion_count": evasion_count}
+    if detected_intent is None:
+        core_stack = state.get("profile", {}).get("core_stack", [])
+        for tech in core_stack:
+            clean_tech = re.sub(r"\s*\([^)]*\)", "", tech).strip().lower()
+            if len(clean_tech) >= 2 and re.search(rf"(?<!\w){re.escape(clean_tech)}(?!\w)", text_lower):
+                detected_intent = QuestionIntent.TECH_STACK
+                break
 
-    return {"intent": QuestionIntent.UNKNOWN, "evasion_count": evasion_count}
+    if detected_intent is None:
+        detected_intent = QuestionIntent.UNKNOWN
+
+    if detected_intent in (QuestionIntent.TECH_STACK, QuestionIntent.FORMAL_CHECK):
+        new_tech_quiz = tech_quiz_count + 1
+    else:
+        new_tech_quiz = 0
+
+    if new_tech_quiz >= TECH_QUIZ_THRESHOLD:
+        return {
+            "intent": QuestionIntent.TECH_QUIZ_OVERLOAD,
+            "evasion_count": evasion_count,
+            "total_questions": new_total,
+            "tech_quiz_count": new_tech_quiz,
+            "stuffiness_detected": True,
+        }
+
+    return {
+        "intent": detected_intent,
+        "evasion_count": evasion_count,
+        "total_questions": new_total,
+        "tech_quiz_count": new_tech_quiz,
+        "stuffiness_detected": stuffiness_detected,
+    }
 
 
 def retrieve_node(state: AgentState) -> dict:
@@ -204,6 +294,19 @@ def retrieve_node(state: AgentState) -> dict:
         return {"context_facts": []}
 
     evasion_count = state.get("evasion_count", 0)
+    total_questions = state.get("total_questions", 1)
+    tech_quiz_count = state.get("tech_quiz_count", 0)
+    stuffiness_detected = state.get("stuffiness_detected", False)
+
+    if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD):
+        audit_text = _build_diagnostic_audit(
+            total_questions=total_questions,
+            evasion_count=evasion_count,
+            tech_quiz_count=tech_quiz_count,
+            stuffiness_detected=stuffiness_detected or intent == QuestionIntent.TECH_QUIZ_OVERLOAD,
+        )
+        return {"context_facts": [audit_text]}
+
     portfolio_url = profile.get("portfolio_profile", "")
     history_blob = "\n".join(state.get("dialog_history", []))
 
@@ -221,7 +324,6 @@ def retrieve_node(state: AgentState) -> dict:
             if focused_details:
                 header = f"{header}\nКлючевые разделы документации:\n{focused_details}"
         work_facts.append(header)
-
 
     if not work_facts and portfolio_url and portfolio_url not in history_blob:
         work_facts = [f"Портфолио: {portfolio_url}"]
@@ -258,7 +360,6 @@ def retrieve_node(state: AgentState) -> dict:
             *work_facts,
         ],
         QuestionIntent.CANDIDATE_QUESTIONS: probe_facts,
-        QuestionIntent.CLOSING_AUDIT: profile["red_flags_to_probe"],
         QuestionIntent.UNKNOWN: [
             tech_grounding_hint,
             profile["work_format"],
@@ -272,7 +373,7 @@ def retrieve_node(state: AgentState) -> dict:
 
 def _humanize_text(text: str) -> str:
     if os.getenv("HUMANIZE_SLANG", "true").lower() == "true":
-        text = _transliterate_it_terms(text)
+        text = _transliterate_terms(text)
 
     for src, dst in TYPOGRAPHY_REPLACEMENTS.items():
         text = text.replace(src, dst)
@@ -295,6 +396,9 @@ async def draft_node(state: AgentState) -> dict:
     facts = state["context_facts"]
     rev = state.get("revision_count", 0)
 
+    if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD) and facts:
+        return {"draft_reply": _humanize_text(facts[0]), "revision_count": rev + 1}
+
     llm_reply = None
     try:
         llm_reply = await _generate_with_llm(
@@ -313,6 +417,13 @@ async def draft_node(state: AgentState) -> dict:
     if llm_reply:
         return {"draft_reply": _humanize_text(llm_reply), "revision_count": rev + 1}
 
+    audit_summary = _build_diagnostic_audit(
+        total_questions=state.get("total_questions", 1),
+        evasion_count=state.get("evasion_count", 0),
+        tech_quiz_count=state.get("tech_quiz_count", 0),
+        stuffiness_detected=state.get("stuffiness_detected", False),
+    )
+
     template = prompts["fallbacks"].get(intent.value, prompts["fallbacks"]["unknown"])
     reply = template.format(
         work_format=profile.get("work_format", ""),
@@ -322,23 +433,30 @@ async def draft_node(state: AgentState) -> dict:
         portfolio_profile=profile.get("portfolio_profile", ""),
         core_stack=", ".join(profile.get("core_stack", [])[:8]),
         top_achievements="; ".join(profile.get("key_achievements", [])[:2]),
+        audit_summary=audit_summary,
     )
     return {"draft_reply": _humanize_text(reply), "revision_count": rev + 1}
 
 
 def guardrails_node(state: AgentState) -> dict:
-    if state["intent"] == QuestionIntent.IGNORE:
+    intent = state["intent"]
+    if intent == QuestionIntent.IGNORE:
         return {"passed_guardrails": True, "guardrail_feedback": ""}
 
     reply = state["draft_reply"].strip()
     words = [w for w in re.split(r"\s+", reply) if w]
+    max_chars = (
+        MAX_AUDIT_CHARS
+        if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD)
+        else MAX_REPLY_CHARS
+    )
 
-    if len(reply) > MAX_REPLY_CHARS:
+    if len(reply) > max_chars:
         return {
             "passed_guardrails": False,
             "guardrail_feedback": (
                 f"Ответ слишком длинный ({len(reply)} симв.). "
-                f"Сократи его строго до 2 предложений и не более {MAX_REPLY_CHARS} символов без воды."
+                f"Сократи его строго до 2 предложений и не более {max_chars} символов без воды."
             ),
         }
 

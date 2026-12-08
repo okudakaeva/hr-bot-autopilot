@@ -11,6 +11,7 @@ class QuestionIntent(str, Enum):
     TECH_STACK = "tech_stack"
     FORMAL_CHECK = "formal_check"
     CANDIDATE_QUESTIONS = "candidate_questions"
+    TECH_QUIZ_OVERLOAD = "tech_quiz_overload"
     CLOSING_AUDIT = "closing_audit"
     UNKNOWN = "unknown"
 
@@ -54,6 +55,9 @@ class AgentState(TypedDict):
     portfolio_works: list[PortfolioWork]
     dialog_history: list[str]
     evasion_count: int
+    total_questions: int
+    tech_quiz_count: int
+    stuffiness_detected: bool
     intent: QuestionIntent
     context_facts: list[str]
     draft_reply: str

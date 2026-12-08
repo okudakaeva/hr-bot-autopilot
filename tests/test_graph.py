@@ -267,3 +267,36 @@ def test_custom_slang_dictionary_supports_non_it_professions(tmp_path, monkeypat
     cleaned = _humanize_text("Собираю макеты в Figma и развиваю Design System.")
     assert "в фигме" in cleaned
     assert "дизайн-систему" in cleaned
+
+
+@pytest.mark.asyncio
+async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_audit():
+    graph = build_screening_graph()
+    tid = "stuffiness-thread"
+
+    r1 = await _run("Подходит ли вам уровень зарплаты 200 000 рублей?", graph=graph, thread_id=tid)
+    assert r1["intent"] == QuestionIntent.SALARY
+    assert r1["tech_quiz_count"] == 0
+
+    r2 = await _run("С какими задачами на Python вы работали чаще всего?", graph=graph, thread_id=tid)
+    assert r2["intent"] == QuestionIntent.TECH_STACK
+    assert r2["tech_quiz_count"] == 1
+
+    r3 = await _run("Приходилось ли вам работать с базой данных SQL?", graph=graph, thread_id=tid)
+    assert r3["intent"] == QuestionIntent.TECH_STACK
+    assert r3["tech_quiz_count"] == 2
+
+    r4 = await _run("Использовали ли вы Docker в своей работе?", graph=graph, thread_id=tid)
+    assert r4["intent"] == QuestionIntent.TECH_STACK
+    assert r4["tech_quiz_count"] == 3
+
+    r5 = await _run("Был ли у вас опыт интеграции языковых моделей и LLM через API?", graph=graph, thread_id=tid)
+    assert r5["intent"] == QuestionIntent.TECH_QUIZ_OVERLOAD
+    assert r5["stuffiness_detected"] is True
+    assert r5["total_questions"] == 5
+    assert r5["passed_guardrails"] is True
+    assert "Сводка первичного скрининга:" in r5["draft_reply"]
+    assert "Всего вопросов от HR-бота: 5." in r5["draft_reply"]
+    assert "ДУШНИЛА ДЕТЕКТЕД" in r5["draft_reply"]
+    assert "академическо-энциклопедический допрос" in r5["draft_reply"]
+    assert "чёрный ящик" in r5["draft_reply"]
