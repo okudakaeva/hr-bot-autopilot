@@ -7,6 +7,7 @@ from hr_autopilot.dialog_service import (
     ScreeningSessionManager,
     estimate_human_delays,
     write_battle_log,
+    enable_console_log, 
 )
 from hr_autopilot.schemas import QuestionIntent
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
@@ -31,26 +32,30 @@ async def _simulate_human_typing(chat_id: int, duration: float) -> None:
         remaining -= chunk
 
 
-async def _try_rate_bot_message(message) -> bool:
+async def _try_rate_bot_message(message) -> str | None:
     buttons = getattr(message, "buttons", None)
     if not buttons:
-        return False
+        return None
 
     flat_texts = [(btn.text or "").strip() for row in buttons for btn in row]
     has_digit_scale = any(t.startswith("1") for t in flat_texts) and any(t.startswith("5") for t in flat_texts)
     has_star_scale = len(flat_texts) >= 5 and all(("★" in t or "⭐" in t) for t in flat_texts[:5])
     if not (has_digit_scale or has_star_scale):
-        return False
+        return None
 
-    for r_idx, row in enumerate(buttons):
-        for c_idx, btn in enumerate(row):
+    for row in buttons:
+        for btn in row:
             btn_text = (btn.text or "").strip()
             star_count = btn_text.count("★") + btn_text.count("⭐")
             if btn_text == "2" or btn_text.startswith("2 ") or btn_text.startswith("2⭐") or star_count == 2:
                 await asyncio.sleep(random.uniform(1.5, 3.0))
-                await message.click(r_idx, c_idx)
-                return True
-    return False
+                try:
+                    answer = await btn.click()
+                    note = getattr(answer, "message", None) or "ok"
+                    return f"нажата кнопка {btn_text!r} ({note})"
+                except Exception as exc:
+                    return f"ошибка клика по {btn_text!r}: {type(exc).__name__}: {exc}"
+    return None
 
 
 async def _handle_bot_message(message, chat_id: int) -> None:
@@ -60,8 +65,9 @@ async def _handle_bot_message(message, chat_id: int) -> None:
 
     print(f"\n📩 [Входящий от @{TARGET_BOT}]: {text}")
 
-    if await _try_rate_bot_message(message):
-        print(f"⭐ [Автооценка]: поставлена оценка '2' в чате {chat_id}")
+    rate_status = await _try_rate_bot_message(message)
+    if rate_status:
+        print(f"⭐ [Автооценка] чат {chat_id}: {rate_status}")
 
     result = await session_manager.process_bot_message(text, chat_id=chat_id)
     reply = result["draft_reply"].strip()
@@ -176,11 +182,12 @@ async def on_export_battle_log_command(event: events.NewMessage.Event) -> None:
 
     await event.reply(
         f"📜 Последний диалог ({count} сообщ., от «На связи ГигаРекрутер Сбера») "
-        f"сохранён в `{filename}`!"
+        f"сохранён в `logs/{filename}`!"
     )
 
 
 async def _main() -> None:
+    enable_console_log("console_tg")
     print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")
     await client.start()
     try:

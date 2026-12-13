@@ -432,11 +432,14 @@ async def compress_portfolio_facts(
     )
     extract_prompt = (
         "Шаг 2 (ролевой маппинг под вакансию): на основе полной инвентаризации отбери 8-10 кратких, "
-        "точных фактов с оценкой релевантности под вакансию. НЕ выкидывай TypeScript/Frontend-проекты "
-        "(включая breathe-rhythm и existential-soul-engine): транслируй их архитектурную ценность "
-        "(SOLID, стейт-машины, асинхронный I/O) строго под их собственными URL, не подменяя логин автора. "
+        "точных фактов с оценкой релевантности под вакансию. В КАЖДОМ факте, где упоминается любой "
+        "репозиторий (включая hr-bot-autopilot), обязательно указывай его полный URL https://github.com... . "
+        "НЕ выкидывай TypeScript/Frontend-проекты (включая breathe-rhythm и existential-soul-engine): "
+        "транслируй их архитектурную ценность (SOLID, стейт-машины, асинхронный I/O) строго под их "
+        "собственными URL, не подменяя логин автора. "
         "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
     )
+
 
     combined_extract_prompt = (
         f"[ШАГ 1 — Инвентаризация]\n{inventory_prompt}\n\n"
@@ -601,12 +604,19 @@ def retrieve_node(state: AgentState) -> dict:
     if not work_facts and portfolio_url and portfolio_url not in history_blob:
         work_facts = [f"Портфолио: {portfolio_url}"]
 
+    cq_rounds = state.get("candidate_question_rounds", 0)
     probe_facts = list(profile.get("red_flags_to_probe", []))
     if intent == QuestionIntent.CANDIDATE_QUESTIONS and evasion_count == 0:
-        probe_facts.insert(
-            0,
-            "Это первый запрос встречных вопросов от бота. Задай 2 конкретных, вежливых вопроса по пунктам ниже — НЕ прощайся и НЕ закрывай диалог.",
-        )
+        if cq_rounds <= 1:
+            probe_facts.insert(
+                0,
+                "Это первый запрос встречных вопросов от бота. Задай 2 конкретных, вежливых вопроса по пунктам ниже — НЕ прощайся и НЕ закрывай диалог.",
+            )
+        else:
+            probe_facts.insert(
+                0,
+                "Это повторный запрос встречных вопросов. Задай 1 короткое уточнение по оставшемуся открытому пункту из списка ниже (не повторяя уже прояснённые) — НЕ прощайся и НЕ закрывай диалог.",
+            )
     elif evasion_count > 0:
         probe_facts.insert(
             0,
@@ -617,13 +627,20 @@ def retrieve_node(state: AgentState) -> dict:
     tech_grounding_hint = (
         "Отвечай уверенно, опираясь на подтверждённый стек и архитектурные паттерны из профиля "
         "(детерминированные графы состояний, контракты данных, изоляция модулей, CI/CD). "
-        "Если спрашивают про узкий инструмент, которого нет в списке, честно обозначь это и переведи фокус на смежный архитектурный опыт."
+        "Если спрашивают про инструмент вне списка, не оправдывайся и не пиши штампы вроде "
+        "«не буду приписывать себе чужой опыт/инструмент/процесс» — одной короткой фразой отметь "
+        "отсутствие прямого опыта и сразу переведи фокус на релевантный архитектурный кейс."
     )
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile.get("work_format", "")],
         QuestionIntent.SALARY: [profile.get("salary_expectation_net", ""), profile.get("work_format", "")],
-        QuestionIntent.MOTIVATION: [*work_facts[:2]],
+        QuestionIntent.MOTIVATION: [
+            "Можно подать интерес через практический кейс: возможность протестировать "
+            "собственного продающего опыт кандидата Python-агента на LangGraph и Pydantic v2 "
+            "(детерминированный граф состояний с циклической оркестрацией и персистентной памятью диалога).",
+            *work_facts[:2],
+        ],
         QuestionIntent.FORMAL_CHECK: [profile.get("education", ""), *work_facts[:1]],
         QuestionIntent.TECH_STACK: [
             tech_grounding_hint,
@@ -667,7 +684,7 @@ async def draft_node(state: AgentState) -> dict:
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD) and facts:
         closing_line = prompts.get(
-            "closing_reply",
+            "epilogue",
             "Понятно, достоверных сведений по ключевым условиям работы на этом этапе нет. Вопросов больше нет, всего доброго.",
         )
         return {

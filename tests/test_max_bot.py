@@ -102,7 +102,7 @@ async def test_max_bot_sends_audit_pair_and_autoexports(tmp_path, monkeypatch):
     assert sent_texts[0].startswith("Вопросов больше нет")
     assert sent_texts[1].startswith("Сводка первичного скрининга:")
 
-    exported_files = list(tmp_path.glob("chat_max_999_*.md"))
+    exported_files = list((tmp_path / "logs").glob("chat_max_999_*.md"))
     assert len(exported_files) == 1
     content = exported_files[0].read_text(encoding="utf-8")
     assert "Сводка первичного скрининга:" in content
@@ -170,7 +170,7 @@ async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore
     assert "Сводка первичного скрининга:" in sent_texts[-1]
     assert "Вопросов больше нет" not in sent_texts[-1]
 
-    exported_files = list(tmp_path.glob(f"chat_max_{chat_id}_*.md"))
+    exported_files = list((tmp_path / "logs").glob(f"chat_max_{chat_id}_*.md"))
     assert len(exported_files) == 1
     exported_text = exported_files[0].read_text(encoding="utf-8")
     assert "На связи ГигаРекрутер Сбера" in exported_text

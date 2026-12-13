@@ -9,7 +9,7 @@ from hr_autopilot.schemas import QuestionIntent
 
 @pytest.mark.asyncio
 async def test_try_rate_bot_message_clicks_two_stars(monkeypatch):
-    clicked: list[tuple[int, int]] = []
+    clicked: list[str] = []
 
     async def fast_sleep(_delay: float) -> None:
         return None
@@ -20,18 +20,18 @@ async def test_try_rate_bot_message_clicks_two_stars(monkeypatch):
         def __init__(self, text: str):
             self.text = text
 
+        async def click(self) -> None:
+            clicked.append(self.text)
+
     class DummyMessage:
         buttons = [
             [DummyButton("★☆☆☆☆"), DummyButton("★★☆☆☆"), DummyButton("★★★☆☆")],
             [DummyButton("★★★★☆"), DummyButton("★★★★★")],
         ]
 
-        async def click(self, r_idx: int, c_idx: int) -> None:
-            clicked.append((r_idx, c_idx))
-
     rated = await tg_mod._try_rate_bot_message(DummyMessage())
-    assert rated is True
-    assert clicked == [(0, 1)]
+    assert rated is not None and "★★☆☆☆" in rated
+    assert clicked == ["★★☆☆☆"]
 
 
 @pytest.mark.asyncio
@@ -121,7 +121,7 @@ async def test_export_battle_log_command_extracts_only_latest_session(tmp_path, 
     end_local = t_end.astimezone()
     expected_name = f"chat_{start_local:%Y-%m-%d}_{start_local:%H.%M}-{end_local:%H.%M}.md"
 
-    exported_file = tmp_path / expected_name
+    exported_file = tmp_path / "logs" / expected_name
     assert exported_file.exists()
     content = exported_file.read_text(encoding="utf-8")
     assert "На связи ГигаРекрутер Сбера!" in content
@@ -251,7 +251,7 @@ async def test_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_pat
     assert "Сводка первичного скрининга:" in outgoing[-1]
     assert "Вопросов больше нет" not in outgoing[-1]
 
-    exported = tmp_path / "chat_export.md"
+    exported = tmp_path / "logs" / "chat_export.md"
     assert exported.exists()
     exported_text = exported.read_text(encoding="utf-8")
     assert "На связи ГигаРекрутер Сбера" in exported_text

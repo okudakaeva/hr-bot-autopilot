@@ -37,7 +37,27 @@ EVASION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+MOTIVATION_PATTERNS: tuple[str, ...] = (
+    r"почему\s+рассматрива",
+    r"чем\s+(?:вас\s+)?заинтересовал",
+    r"мотивац",
+    r"почему\s+именно\s+мы",
+    r"причин[аы]\s+поиска",
+    r"что\s+привлекло",
+    r"как\s+вы\s+относит",
+    r"вне\s+классической",
+)
+
+CANDIDATE_QUESTION_PATTERNS: tuple[str, ...] = (
+    r"остались\s+ли\s+у\s+вас",
+    r"вопросы\s+ко\s+мне",
+    r"ваши\s+вопросы",
+    r"что\s+бы\s+вы\s+хотели\s+узнать",
+    r"есть\s+ли\s+вопросы",
+)
+
 INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
+    (QuestionIntent.MOTIVATION, re.compile("|".join(MOTIVATION_PATTERNS), re.IGNORECASE)),
     (
         QuestionIntent.GREETING,
         re.compile(
@@ -47,24 +67,12 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
     ),
     (
         QuestionIntent.CANDIDATE_QUESTIONS,
-        re.compile(
-            r"(остались\s+ли\s+у\s+вас|вопросы\s+ко\s+мне|ваши\s+вопросы|"
-            r"что\s+бы\s+вы\s+хотели\s+узнать|есть\s+ли\s+вопросы)",
-            re.IGNORECASE,
-        ),
+        re.compile("|".join(CANDIDATE_QUESTION_PATTERNS), re.IGNORECASE),
     ),
     (
         QuestionIntent.FORMAL_CHECK,
         re.compile(
             r"(диплом|образован|вуз|университет|бакалавр|магистр|специалитет|академ|гражданств|оформлени|тк\s+рф)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        QuestionIntent.MOTIVATION,
-        re.compile(
-            r"(почему\s+рассматрива|чем\s+заинтересовал|мотивац|почему\s+именно\s+мы|"
-            r"причин[аы]\s+поиска|что\s+привлекло|как\s+вы\s+относит|вне\s+классической)",
             re.IGNORECASE,
         ),
     ),
@@ -83,6 +91,18 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+)
+
+COURTESY_QUESTION_PATTERNS: tuple[str, ...] = (
+    r"удобно\s+прямо\s+сейчас",
+    r"готовы\s+продолжить",
+    r"чем\s+(?:вас\s+)?заинтересовал\w*\s+(?:данная|эта|наша)\s+вакансия",
+    *CANDIDATE_QUESTION_PATTERNS,
+)
+
+NON_QUESTION_PROMPT_PATTERN = re.compile(
+    "|".join(COURTESY_QUESTION_PATTERNS),
+    re.IGNORECASE,
 )
 
 URL_MASK_PATTERN = re.compile(
@@ -126,20 +146,6 @@ INSTRUMENTAL_TRIGGERS = re.compile(
 PREPOSITIONAL_TRIGGERS = re.compile(
     r"(?:^|\s)(?:на|в|во|о|об|обо|при)\s+$", 
     re.IGNORECASE
-)
-
-COURTESY_QUESTION_PATTERNS: tuple[str, ...] = (
-    r"удобно\s+прямо\s+сейчас",
-    r"готовы\s+продолжить",
-    r"остались\s+ли\s+у\s+вас\s+(какие-либо|другие)\s+вопросы",
-    r"вопросы\s+ко\s+мне",
-    r"есть\s+ли\s+вопросы",
-    r"чем\s+вас\s+заинтересовала\s+(данная|эта|наша)\s+вакансия",
-)
-
-NON_QUESTION_PROMPT_PATTERN = re.compile(
-    "|".join(COURTESY_QUESTION_PATTERNS),
-    re.IGNORECASE,
 )
 
 

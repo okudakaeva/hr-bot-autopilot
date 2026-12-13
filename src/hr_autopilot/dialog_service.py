@@ -3,7 +3,14 @@ import random
 import time
 import uuid
 from pathlib import Path
-from hr_autopilot.graph import build_screening_graph, compress_portfolio_facts, load_profile
+from datetime import datetime
+import sys
+import hr_autopilot.graph as graph_mod
+from hr_autopilot.graph import (
+    build_screening_graph,
+    compress_portfolio_facts,
+    load_profile,
+)
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.portfolio_loader import fetch_portfolio_works
 from hr_autopilot.schemas import QuestionIntent
@@ -16,13 +23,40 @@ DEFAULT_CACHE_MAXSIZE = 512
 DEFAULT_CACHE_TTL_SECONDS = 86_400.0
 
 
+class _TeeStream:
+    def __init__(self, primary, log_file) -> None:
+        self._primary = primary
+        self._log_file = log_file
+
+    def write(self, data: str) -> int:
+        self._primary.write(data)
+        self._log_file.write(data)
+        self._log_file.flush()
+        return len(data)
+
+    def flush(self) -> None:
+        self._primary.flush()
+        self._log_file.flush()
+
+
+def enable_console_log(prefix: str = "console") -> Path:
+    graph_mod.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H.%M.%S")
+    log_path = graph_mod.LOGS_DIR / f"{prefix}_{ts}.log"
+    log_file = log_path.open("a", encoding="utf-8")
+    sys.stdout = _TeeStream(sys.stdout, log_file)
+    sys.stderr = _TeeStream(sys.stderr, log_file)
+    return log_path
+
+
 def write_battle_log(filename: str, entries: list[tuple[bool, str]]) -> Path:
     lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
     for is_out, body in entries:
         author = "🦾 HR-Bot Autopilot (GigaChat):" if is_out else "🤖 ГигаРекрутер:"
         quoted = "\n".join(f"> {line}" for line in body.splitlines())
         lines.append(f"> **{author}**\n{quoted}\n\n---\n")
-    out_path = Path(filename)
+    graph_mod.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = graph_mod.LOGS_DIR / Path(filename).name
     out_path.write_text("\n".join(lines), encoding="utf-8")
     return out_path
 

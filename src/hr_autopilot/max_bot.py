@@ -6,6 +6,7 @@ from hr_autopilot.dialog_service import (
     ScreeningSessionManager,
     estimate_human_delays,
     write_battle_log,
+    enable_console_log,
 )
 from hr_autopilot.schemas import QuestionIntent
 from datetime import datetime
@@ -81,6 +82,18 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
                 json={"text": "🧹 Память диалога и кэш портфолио сброшены."},
             )
             return
+        
+        if text.startswith("/refresh"):
+            session_manager.invalidate_portfolio_cache()
+            works = await session_manager.get_portfolio_works(force_refresh=True)
+            titles = ", ".join(w.title for w in works) or "пусто"
+            await client.post(
+                f"{MAX_API_BASE}/messages",
+                headers={"Authorization": token},
+                params={"chat_id": chat_id},
+                json={"text": f"🔄 Кэш портфолио обновлён ({len(works)} работ): {titles}"},
+            )
+            return
 
         if NEW_VACANCY_PATTERN.search(text):
             _session_logs[chat_id] = []
@@ -125,6 +138,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
 
 
 async def run_max_polling() -> None:
+    enable_console_log("console_max")
     token = os.environ["MAX_BOT_TOKEN"]
     marker: int | None = None
     print("🤖 MAX Bot Autopilot запущен...")

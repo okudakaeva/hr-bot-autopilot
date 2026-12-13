@@ -24,7 +24,14 @@ TOKEN_PATTERN = re.compile(r"[a-zа-яё0-9+#\-]{2,}")
 
 
 def _tokenize(text: str) -> set[str]:
-    return set(TOKEN_PATTERN.findall(text.lower()))
+    tokens: set[str] = set()
+    for token in TOKEN_PATTERN.findall(text.lower()):
+        tokens.add(token)
+        if "-" in token:
+            for part in token.split("-"):
+                if len(part) >= 2:
+                    tokens.add(part)
+    return tokens
 
 
 def resolve_primary_profile_url(profile: dict) -> str:
