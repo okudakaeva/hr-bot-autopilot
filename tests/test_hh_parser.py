@@ -201,11 +201,10 @@ async def test_session_manager_tracks_dialog_history_and_evasion_per_chat(monkey
     assert r1["evasion_count"] == 0
 
     await manager.process_bot_message("Этой информацией я не располагаю.", chat_id=777)
-    await manager.process_bot_message("Уточните на собеседовании.", chat_id=777)
-    r4 = await manager.process_bot_message("Не могу подсказать.", chat_id=777)
+    r3 = await manager.process_bot_message("Уточните на собеседовании.", chat_id=777)
 
-    assert r4["evasion_count"] == 3
-    assert r4["intent"].value == "closing_audit"
+    assert r3["evasion_count"] == 2
+    assert r3["intent"].value == "closing_audit"
 
     manager.reset_dialog_memory(777)
     r5 = await manager.process_bot_message("Здравствуйте!", chat_id=777)

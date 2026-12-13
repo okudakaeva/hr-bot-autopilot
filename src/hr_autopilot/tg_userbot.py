@@ -2,9 +2,11 @@ import asyncio
 import os
 import random
 from dotenv import load_dotenv
+from pathlib import Path
 from telethon import TelegramClient, events
 from hr_autopilot.dialog_service import ScreeningSessionManager, estimate_human_delays
 from hr_autopilot.schemas import QuestionIntent
+from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
 
 load_dotenv()
 
@@ -67,6 +69,8 @@ async def _handle_bot_message(message, chat_id: int) -> None:
 
     print(f"🧠 [Intent: {result['intent'].value}] Сгенерирован ответ ({len(reply)} симв.)")
 
+    audit_reply = (result.get("audit_reply") or "").strip()
+
     if AUTO_SEND:
         read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
         print(f"⏳ [Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
@@ -74,13 +78,60 @@ async def _handle_bot_message(message, chat_id: int) -> None:
         await _simulate_human_typing(chat_id, typing_delay)
         await message.respond(reply, link_preview=False)
         print(f"🚀 [Отправлено в чат]: {reply}")
+
+        if audit_reply:
+            await asyncio.sleep(0.25)
+            await client.send_message(chat_id, audit_reply, link_preview=False)
+            print(f"📋 [Сводка отправлена вторым сообщением]: {audit_reply}")
+            await asyncio.sleep(0.3)
     else:
-        await client.send_message(
-            "me",
-            f"🤖 **Вопрос HR-бота ({result['intent'].value}):**\n{text}\n\n✅ **Готовый ответ:**\n`{reply}`",
-            link_preview=False,
-        )
+        draft_body = f"🤖 **Вопрос HR-бота ({result['intent'].value}):**\n{text}\n\n✅ **Готовый ответ:**\n`{reply}`"
+        if audit_reply:
+            draft_body += f"\n\n📋 **Сводка (вторым сообщением):**\n`{audit_reply}`"
+        await client.send_message("me", draft_body, link_preview=False)
         print("📌 [Черновик отправлен в Избранное]")
+
+    if result.get("session_closed"):
+        exported_file, count = await export_battle_log(message.chat or chat_id)
+        print(f"💾 [Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
+
+
+
+async def export_battle_log(entity) -> tuple[str, int]:
+    messages = await client.get_messages(entity, limit=60)
+
+    session_messages = []
+    for m in messages:
+        text = (m.raw_text or "").strip()
+        if not text:
+            continue
+        session_messages.append(m)
+        if not m.out and NEW_VACANCY_PATTERN.search(text):
+            break
+
+    chronological = list(reversed(session_messages))
+    first_dt = getattr(chronological[0], "date", None) if chronological else None
+    last_dt = getattr(chronological[-1], "date", None) if chronological else None
+
+    if first_dt and last_dt:
+        start_local = first_dt.astimezone()
+        end_local = last_dt.astimezone()
+        filename = (
+            f"chat_{start_local:%Y-%m-%d}_"
+            f"{start_local:%H.%M}-{end_local:%H.%M}.md"
+        )
+    else:
+        filename = "chat_export.md"
+
+    lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
+    for m in chronological:
+        text = (m.raw_text or "").strip()
+        author = "🦾 HR-Bot Autopilot (GigaChat):" if m.out else "🤖 ГигаРекрутер:"
+        quoted = "\n".join(f"> {line}" for line in text.splitlines())
+        lines.append(f"> **{author}**\n{quoted}\n\n---\n")
+
+    Path(filename).write_text("\n".join(lines), encoding="utf-8")
+    return filename, len(chronological)
 
 
 @client.on(events.NewMessage(from_users=TARGET_BOT))
@@ -120,44 +171,10 @@ async def on_reset_session_command(event: events.NewMessage.Event) -> None:
 @client.on(events.NewMessage(chats="me", pattern=r"^/export\b"))
 async def on_export_battle_log_command(event: events.NewMessage.Event) -> None:
     entity = await client.get_entity(TARGET_BOT)
-    messages = await client.get_messages(entity, limit=60)
-
-    session_messages = []
-    for m in messages:
-        text = (m.raw_text or "").strip()
-        if not text:
-            continue
-        session_messages.append(m)
-        if not m.out and "на связи гигарекрутер сбера" in text.lower():
-            break
-
-    chronological = list(reversed(session_messages))
-    first_dt = getattr(chronological[0], "date", None) if chronological else None
-    last_dt = getattr(chronological[-1], "date", None) if chronological else None
-
-    if first_dt and last_dt:
-        start_local = first_dt.astimezone()
-        end_local = last_dt.astimezone()
-        filename = (
-            f"chat_{start_local:%Y-%m-%d}_"
-            f"{start_local:%H.%M}-{end_local:%H.%M}.md"
-        )
-    else:
-        filename = "chat_export.md"
-
-    lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
-    for m in chronological:
-        text = (m.raw_text or "").strip()
-        author = "🦾 HR-Bot Autopilot (GigaChat):" if m.out else "🤖 ГигаРекрутер:"
-        quoted = "\n".join(f"> {line}" for line in text.splitlines())
-        lines.append(f"> **{author}**\n{quoted}\n\n---\n")
-
-    md_output = "\n".join(lines)
-    with open(filename, "w", encoding="utf-8") as f:
-        f.write(md_output)
+    filename, count = await export_battle_log(entity)
 
     await event.reply(
-        f"📜 Последний диалог ({len(chronological)} сообщ., от «На связи ГигаРекрутер Сбера») "
+        f"📜 Последний диалог ({count} сообщ., от «На связи ГигаРекрутер Сбера») "
         f"сохранён в `{filename}`!"
     )
 

@@ -8,6 +8,7 @@ data/prompts.json
 data/slang_dictionary.json
 *.txt
 chat_*.md
+todo.md
 
 .venv/
 venv/

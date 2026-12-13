@@ -2,14 +2,33 @@ import asyncio
 import os
 import httpx
 from dotenv import load_dotenv
+from pathlib import Path
 from hr_autopilot.dialog_service import ScreeningSessionManager, estimate_human_delays
 from hr_autopilot.schemas import QuestionIntent
+from datetime import datetime
+from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
+
 
 load_dotenv()
 
 MAX_API_BASE = os.getenv("MAX_API_BASE", "https://platform-api2.max.ru")
 
 session_manager = ScreeningSessionManager()
+_session_logs: dict[int, list[tuple[bool, str]]] = {}
+_chat_locks: dict[int, asyncio.Lock] = {}
+
+def _export_max_battle_log(chat_id: int) -> tuple[str, int]:
+    entries = _session_logs.get(chat_id, [])
+    ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H.%M")
+    filename = f"chat_max_{chat_id}_{ts}.md"
+    lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
+    for is_out, body in entries:
+        author = "🦾 HR-Bot Autopilot (GigaChat):" if is_out else "🤖 ГигаРекрутер:"
+        quoted = "\n".join(f"> {line}" for line in body.splitlines())
+        lines.append(f"> **{author}**\n{quoted}\n\n---\n")
+
+    Path(filename).write_text("\n".join(lines), encoding="utf-8")
+    return filename, len(entries)
 
 
 def _resolve_ssl_verify() -> bool | str:
@@ -53,34 +72,59 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
     if not text or not chat_id:
         return
 
-    if text.startswith("/reset"):
-        session_manager.reset_dialog_memory(chat_id)
-        session_manager.invalidate_portfolio_cache()
+    async with _chat_locks.setdefault(chat_id, asyncio.Lock()):
+        if text.startswith("/reset"):
+            session_manager.reset_dialog_memory(chat_id)
+            session_manager.invalidate_portfolio_cache()
+            _session_logs.pop(chat_id, None)
+            await client.post(
+                f"{MAX_API_BASE}/messages",
+                headers={"Authorization": token},
+                params={"chat_id": chat_id},
+                json={"text": "🧹 Память диалога и кэш портфолио сброшены."},
+            )
+            return
+
+        if NEW_VACANCY_PATTERN.search(text):
+            _session_logs[chat_id] = []
+
+        result = await session_manager.process_bot_message(text, chat_id=chat_id)
+        reply = result["draft_reply"].strip()
+
+        if result["intent"] == QuestionIntent.IGNORE or not reply:
+            print(f"⏭ [MAX Игнор технической заглушки] Intent={result['intent'].value}")
+            return
+
+        history_buf = _session_logs.setdefault(chat_id, [])
+        history_buf.append((False, text))
+
+        read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
+        await asyncio.sleep(read_delay)
+        await _simulate_human_typing(client, token, chat_id, typing_delay)
+
         await client.post(
             f"{MAX_API_BASE}/messages",
             headers={"Authorization": token},
             params={"chat_id": chat_id},
-            json={"text": "🧹 Память диалога и кэш портфолио сброшены."},
+            json={"text": reply},
         )
-        return
+        history_buf.append((True, reply))
 
-    result = await session_manager.process_bot_message(text, chat_id=chat_id)
-    reply = result["draft_reply"].strip()
+        audit_reply = (result.get("audit_reply") or "").strip()
+        if audit_reply:
+            await asyncio.sleep(0.25)
+            await client.post(
+                f"{MAX_API_BASE}/messages",
+                headers={"Authorization": token},
+                params={"chat_id": chat_id},
+                json={"text": audit_reply},
+            )
+            history_buf.append((True, audit_reply))
 
-    if result["intent"] == QuestionIntent.IGNORE or not reply:
-        print(f"⏭ [MAX Игнор технической заглушки] Intent={result['intent'].value}")
-        return
+        if result.get("session_closed"):
+            exported_file, count = _export_max_battle_log(chat_id)
+            print(f"💾 [MAX Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
 
-    read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
-    await asyncio.sleep(read_delay)
-    await _simulate_human_typing(client, token, chat_id, typing_delay)
-
-    await client.post(
-        f"{MAX_API_BASE}/messages",
-        headers={"Authorization": token},
-        params={"chat_id": chat_id},
-        json={"text": reply},
-    )
 
 
 async def run_max_polling() -> None:

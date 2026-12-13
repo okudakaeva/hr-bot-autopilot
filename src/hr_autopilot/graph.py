@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
@@ -21,9 +22,15 @@ from hr_autopilot.dictionary import (
     ACCUSATIVE_TRIGGERS,
     INSTRUMENTAL_TRIGGERS,
     PREPOSITIONAL_TRIGGERS,
+    NEW_VACANCY_PATTERN,
+    NON_QUESTION_PROMPT_PATTERN,
     load_slang_dictionary,
 )
-from hr_autopilot.schemas import AgentState, QuestionIntent
+from hr_autopilot.schemas import (
+    AgentState, 
+    QuestionIntent,
+    PortfolioWork
+)
 from hr_autopilot.portfolio_loader import (
     build_manual_works_from_profile,
     extract_relevant_doc_sections,
@@ -35,14 +42,16 @@ MIN_REPLY_WORDS = 3
 MAX_REVISIONS = 2
 MAX_REPLY_CHARS = 650
 MAX_AUDIT_CHARS = 1600
-EVASION_THRESHOLD = 3
-TECH_QUIZ_THRESHOLD = 8
+EVASION_THRESHOLD = 2
+MAX_CANDIDATE_QUESTION_ROUNDS = 2
+TECH_QUIZ_THRESHOLD = 7
 MAX_HISTORY_ENTRIES = 12
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 PROFILE_PATH = DATA_DIR / "candidate_profile.json"
 EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
 PROMPTS_PATH = DATA_DIR / "prompts.json"
 EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
+LOGS_DIR = Path(__file__).resolve().parents[2] / "logs"
 
 load_dotenv()
 
@@ -107,31 +116,32 @@ def _build_diagnostic_audit(
     evasion_count: int,
     tech_quiz_count: int,
     stuffiness_detected: bool,
+    matched_terms: list[str] | None = None,
 ) -> str:
     prompts = load_prompts()
     stuffiness_text = prompts.get(
         "stuffiness_diagnosis",
         "ДУШНИЛА ДЕТЕКТЕД: Зафиксирован избыточный энциклопедический допрос на этапе первичного скрининга.",
     )
-    epilogue_text = prompts.get(
-        "epilogue",
-        "Получается односторонний «чёрный ящик» без достоверных сведений о вакансии. Вопросов больше нет, всего доброго.",
-    )
+    evasion_word = "уклонении" if evasion_count % 10 == 1 and evasion_count % 100 != 11 else "уклонениях"
+    terms = [t for t in (matched_terms or []) if t]
+    terms_suffix = f" (затронутые темы: {', '.join(terms)})" if terms else ""
 
     if stuffiness_detected:
         tone = "формально-вежливый энциклопедический допрос с односторонним сбором данных"
         goal_alignment = (
-            f"низкое (задано {total_questions} вопросов, из них {tech_quiz_count} технических/формальных — "
+            f"низкое (задано {total_questions} вопросов, из них {tech_quiz_count} технических/формальных{terms_suffix} — "
             "попытка провести экзамен по верхушкам вместо проверки базовых условий на входе)"
         )
     elif evasion_count > 0:
         tone = "уклончиво-шаблонный, без конкретики по условиям"
         goal_alignment = (
-            f"низкое (задано {total_questions} вопросов со стороны бота при {evasion_count} уклонениях от встречных вопросов кандидата)"
+            f"низкое (задано {total_questions} вопросов со стороны бота при {evasion_count} {evasion_word} "
+            f"от встречных вопросов кандидата{terms_suffix})"
         )
     else:
         tone = "деловой, но асимметричный по раскрытию условий"
-        goal_alignment = f"частичное (задано {total_questions} вопросов на первичном этапе)"
+        goal_alignment = f"частичное (задано {total_questions} вопросов на первичном этапе{terms_suffix})"
 
     lines = [
         "Сводка первичного скрининга:",
@@ -143,7 +153,6 @@ def _build_diagnostic_audit(
     ]
     if stuffiness_detected:
         lines.append(f"- {stuffiness_text}")
-    lines.append(epilogue_text)
     return "\n".join(lines)
 
 
@@ -219,16 +228,82 @@ async def _generate_with_llm(
     return (response.choices[0].message.content or "").strip()
 
 
+def dump_profile_extract_log(
+    profile: dict,
+    extract_prompt: str,
+    user_payload: str,
+    vacancy_context: str = "",
+) -> Path:
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H.%M.%S")
+    log_path = LOGS_DIR / f"profile_extract_{ts}.md"
+    content = "\n".join(
+        [
+            f"# Лог экстракта профиля ({ts})",
+            "",
+            "## 1. Входной объект `profile`",
+            "```json",
+            json.dumps(profile, ensure_ascii=False, indent=2),
+            "```",
+            "",
+            "## 2. Контекст вакансии",
+            "```text",
+            vacancy_context or "(пусто)",
+            "```",
+            "",
+            "## 3. System prompt (`extract_prompt`)",
+            "```text",
+            extract_prompt,
+            "```",
+            "",
+            "## 4. User prompt (`user_payload`)",
+            "```text",
+            user_payload,
+            "```",
+            "",
+        ]
+    )
+    log_path.write_text(content, encoding="utf-8")
+    return log_path
+
+
+def _collect_allowed_urls(profile: dict) -> tuple[str, set[str]]:
+    fallback_url = str(profile.get("portfolio_profile", "")).strip()
+    allowed: set[str] = set()
+    if fallback_url:
+        allowed.add(fallback_url.rstrip("/").lower())
+    for raw_val in profile.get("portfolio_links", {}).values():
+        for match in URL_MASK_PATTERN.findall(str(raw_val)):
+            allowed.add(match.rstrip(").,;/").lower())
+    return fallback_url, allowed
+
+
 async def compress_portfolio_facts(
     profile: dict,
-    portfolio_works: list,
+    portfolio_works: list[PortfolioWork],
     vacancy_context: str = "",
 ) -> list[str]:
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key:
         return []
 
-    raw_works = "\n\n".join(w.to_fact(include_details=True) for w in portfolio_works[:4])
+    selected = select_relevant_works(
+        portfolio_works,
+        vacancy_context=vacancy_context,
+        limit=4,
+    )
+    chunks: list[str] = []
+    for work in selected:
+        header = work.to_fact(include_details=False)
+        cleaned_sections = extract_relevant_doc_sections(
+            work.details,
+            query=vacancy_context,
+            max_sections=2,
+        )
+        block = f"{header}\n{cleaned_sections}" if cleaned_sections else header
+        chunks.append(block[:1400])
+
+    raw_works = "\n\n".join(chunks)
     if not raw_works.strip() and not vacancy_context.strip():
         return []
 
@@ -244,6 +319,8 @@ async def compress_portfolio_facts(
         f"достижения={'; '.join(profile.get('key_achievements', []))}\n\n"
         f"Портфолио и документация:\n{raw_works[:6000]}"
     )
+
+    dump_profile_extract_log(profile, extract_prompt, user_payload, vacancy_context)
 
     try:
         base_url = os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1")
@@ -271,41 +348,72 @@ async def compress_portfolio_facts(
     return []
 
 
+def _extract_matched_terms(text: str, profile_cfg: dict) -> list[str]:
+    text_lower = text.lower()
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw_term in [*profile_cfg.get("core_stack", []), *profile_cfg.get("domain_keywords", [])]:
+        clean = re.sub(r"\s*\([^)]*\)", "", str(raw_term)).strip()
+        key = clean.lower()
+        if len(key) >= 2 and key not in seen and re.search(rf"(?<!\w){re.escape(key)}", text_lower):
+            seen.add(key)
+            found.append(clean)
+    return found
+
+
 def classify_node(state: AgentState) -> dict:
     text = state["bot_message"]
-    text_lower = text.lower()
     evasion_count = state.get("evasion_count", 0)
     total_questions = state.get("total_questions", 0)
     tech_quiz_count = state.get("tech_quiz_count", 0)
+    cq_rounds = state.get("candidate_question_rounds", 0)
+    matched_terms = list(state.get("matched_terms") or [])
     stuffiness_detected = state.get("stuffiness_detected", False)
+    session_closed = state.get("session_closed", False)
 
-    if IGNORE_PATTERN.search(text):
+    if NEW_VACANCY_PATTERN.search(text):
+        session_closed = False
+        evasion_count = 0
+        total_questions = 0
+        tech_quiz_count = 0
+        cq_rounds = 0
+        matched_terms = []
+        stuffiness_detected = False
+    elif session_closed or IGNORE_PATTERN.search(text):
         return {
             "intent": QuestionIntent.IGNORE,
             "evasion_count": evasion_count,
             "total_questions": total_questions,
             "tech_quiz_count": tech_quiz_count,
+            "candidate_question_rounds": cq_rounds,
+            "matched_terms": matched_terms,
             "stuffiness_detected": stuffiness_detected,
+            "session_closed": session_closed,
         }
 
-    new_total = total_questions + 1
+    is_real_question = "?" in text and not NON_QUESTION_PROMPT_PATTERN.search(text)
+    new_total = total_questions + (1 if is_real_question else 0)
+    profile_cfg = state.get("profile", {})
+    turn_terms = _extract_matched_terms(text, profile_cfg) if is_real_question else []
+    existing_lower = {t.lower() for t in matched_terms}
+    for term in turn_terms:
+        if term.lower() not in existing_lower:
+            matched_terms.append(term)
+            existing_lower.add(term.lower())
 
     if EVASION_PATTERN.search(text):
         new_evasion = evasion_count + 1
-        if new_evasion >= EVASION_THRESHOLD:
-            return {
-                "intent": QuestionIntent.CLOSING_AUDIT,
-                "evasion_count": new_evasion,
-                "total_questions": new_total,
-                "tech_quiz_count": tech_quiz_count,
-                "stuffiness_detected": stuffiness_detected,
-            }
+        new_cq_rounds = cq_rounds + 1
+        should_close = new_evasion >= EVASION_THRESHOLD or new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS
         return {
-            "intent": QuestionIntent.CANDIDATE_QUESTIONS,
+            "intent": QuestionIntent.CLOSING_AUDIT if should_close else QuestionIntent.CANDIDATE_QUESTIONS,
             "evasion_count": new_evasion,
             "total_questions": new_total,
             "tech_quiz_count": tech_quiz_count,
+            "candidate_question_rounds": new_cq_rounds,
+            "matched_terms": matched_terms,
             "stuffiness_detected": stuffiness_detected,
+            "session_closed": False,
         }
 
     detected_intent: QuestionIntent | None = None
@@ -314,43 +422,53 @@ def classify_node(state: AgentState) -> dict:
             detected_intent = intent
             break
 
-    if detected_intent is None:
-        profile_cfg = state.get("profile", {})
-        core_stack = profile_cfg.get("core_stack", [])
-        domain_keywords = profile_cfg.get("domain_keywords", [])
-        for tech in [*core_stack, *domain_keywords]:
-            clean_tech = re.sub(r"\s*\([^)]*\)", "", str(tech)).strip().lower()
-            if len(clean_tech) >= 2 and re.search(rf"(?<!\w){re.escape(clean_tech)}", text_lower):
-                detected_intent = QuestionIntent.TECH_STACK
-                break
+    if detected_intent is None and turn_terms:
+        detected_intent = QuestionIntent.TECH_STACK
 
     if detected_intent is None:
         detected_intent = QuestionIntent.UNKNOWN
 
-    if detected_intent in (QuestionIntent.TECH_STACK, QuestionIntent.FORMAL_CHECK):
+    if is_real_question and detected_intent in (QuestionIntent.TECH_STACK, QuestionIntent.FORMAL_CHECK):
         new_tech_quiz = tech_quiz_count + 1
     else:
         new_tech_quiz = tech_quiz_count
 
     is_stuffiness = stuffiness_detected or (new_tech_quiz >= TECH_QUIZ_THRESHOLD)
-    is_interview_wrapup = bool(
-        re.search(r"(спасибо\s+за\s+интервью|передам\s+ваше\s+резюме)", text_lower)
-    )
-    if is_interview_wrapup or (detected_intent == QuestionIntent.CANDIDATE_QUESTIONS and is_stuffiness):
-        return {
-            "intent": QuestionIntent.TECH_QUIZ_OVERLOAD if is_stuffiness else QuestionIntent.CLOSING_AUDIT,
-            "evasion_count": evasion_count,
-            "total_questions": new_total,
-            "tech_quiz_count": new_tech_quiz,
-            "stuffiness_detected": is_stuffiness,
-        }
+    if detected_intent == QuestionIntent.CANDIDATE_QUESTIONS:
+        new_cq_rounds = cq_rounds + 1
+        if is_stuffiness:
+            return {
+                "intent": QuestionIntent.TECH_QUIZ_OVERLOAD,
+                "evasion_count": evasion_count,
+                "total_questions": new_total,
+                "tech_quiz_count": new_tech_quiz,
+                "candidate_question_rounds": new_cq_rounds,
+                "matched_terms": matched_terms,
+                "stuffiness_detected": True,
+                "session_closed": False,
+            }
+        if new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS:
+            return {
+                "intent": QuestionIntent.CLOSING_AUDIT,
+                "evasion_count": evasion_count,
+                "total_questions": new_total,
+                "tech_quiz_count": new_tech_quiz,
+                "candidate_question_rounds": new_cq_rounds,
+                "matched_terms": matched_terms,
+                "stuffiness_detected": is_stuffiness,
+                "session_closed": False,
+            }
+        cq_rounds = new_cq_rounds
 
     return {
         "intent": detected_intent,
         "evasion_count": evasion_count,
         "total_questions": new_total,
         "tech_quiz_count": new_tech_quiz,
+        "candidate_question_rounds": cq_rounds,
+        "matched_terms": matched_terms,
         "stuffiness_detected": is_stuffiness,
+        "session_closed": False,
     }
 
 
@@ -371,6 +489,7 @@ def retrieve_node(state: AgentState) -> dict:
             evasion_count=evasion_count,
             tech_quiz_count=tech_quiz_count,
             stuffiness_detected=stuffiness_detected or intent == QuestionIntent.TECH_QUIZ_OVERLOAD,
+            matched_terms=state.get("matched_terms", [])
         )
         return {"context_facts": [audit_text]}
 
@@ -463,7 +582,7 @@ def _humanize_text(text: str) -> str:
 async def draft_node(state: AgentState) -> dict:
     intent = state["intent"]
     if intent == QuestionIntent.IGNORE:
-        return {"draft_reply": "", "revision_count": 0}
+        return {"draft_reply": "", "audit_reply": "", "revision_count": 0}
 
     prompts = load_prompts()
     profile = state["profile"]
@@ -471,7 +590,15 @@ async def draft_node(state: AgentState) -> dict:
     rev = state.get("revision_count", 0)
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD) and facts:
-        return {"draft_reply": _humanize_text(facts[0]), "revision_count": rev + 1}
+        closing_line = prompts.get(
+            "closing_reply",
+            "Понятно, достоверных сведений по ключевым условиям работы на этом этапе нет. Вопросов больше нет, всего доброго.",
+        )
+        return {
+            "draft_reply": _humanize_text(closing_line),
+            "audit_reply": _humanize_text(facts[0]),
+            "revision_count": rev + 1,
+        }
 
     llm_reply = None
     try:
@@ -489,13 +616,14 @@ async def draft_node(state: AgentState) -> dict:
         llm_reply = None
 
     if llm_reply:
-        return {"draft_reply": _humanize_text(llm_reply), "revision_count": rev + 1}
+        return {"draft_reply": _humanize_text(llm_reply), "revision_count": rev + 1, "audit_reply": ""}
 
     audit_summary = _build_diagnostic_audit(
         total_questions=state.get("total_questions", 1),
         evasion_count=state.get("evasion_count", 0),
         tech_quiz_count=state.get("tech_quiz_count", 0),
         stuffiness_detected=state.get("stuffiness_detected", False),
+        matched_terms=state.get("matched_terms", [])
     )
 
     template = prompts["fallbacks"].get(intent.value, prompts["fallbacks"]["unknown"])
@@ -509,7 +637,7 @@ async def draft_node(state: AgentState) -> dict:
         top_achievements="; ".join(profile.get("key_achievements", [])[:2]),
         audit_summary=audit_summary,
     )
-    return {"draft_reply": _humanize_text(reply), "revision_count": rev + 1}
+    return {"draft_reply": _humanize_text(reply), "revision_count": rev + 1, "audit_reply": ""}
 
 
 def guardrails_node(state: AgentState) -> dict:
@@ -550,12 +678,7 @@ def guardrails_node(state: AgentState) -> dict:
         }
         
     profile = state.get("profile", {})
-    allowed_urls: set[str] = set()
-    if profile.get("portfolio_profile"):
-        allowed_urls.add(str(profile["portfolio_profile"]).strip().rstrip("/").lower())
-    for raw_val in profile.get("portfolio_links", {}).values():
-        for m in URL_MASK_PATTERN.findall(str(raw_val)):
-            allowed_urls.add(m.rstrip(").,;/").lower())
+    fallback_url, allowed_urls = _collect_allowed_urls(profile)
 
     if allowed_urls:
         for found_url in URL_MASK_PATTERN.findall(reply):
@@ -574,16 +697,10 @@ def guardrails_node(state: AgentState) -> dict:
 
 def commit_turn_node(state: AgentState) -> dict:
     if state["intent"] == QuestionIntent.IGNORE:
-        return {"revision_count": 0, "guardrail_feedback": ""}
+        return {"revision_count": 0, "guardrail_feedback": "", "audit_reply": ""}
 
     profile = state.get("profile", {})
-    fallback_url = str(profile.get("portfolio_profile", "")).strip()
-    allowed_urls: set[str] = set()
-    if fallback_url:
-        allowed_urls.add(fallback_url.rstrip("/").lower())
-    for raw_val in profile.get("portfolio_links", {}).values():
-        for m in URL_MASK_PATTERN.findall(str(raw_val)):
-            allowed_urls.add(m.rstrip(").,;/").lower())
+    fallback_url, allowed_urls = _collect_allowed_urls(profile)
 
     clean_reply = state["draft_reply"].strip()
     if allowed_urls and fallback_url:
@@ -592,11 +709,35 @@ def commit_turn_node(state: AgentState) -> dict:
             clean_reply,
         )
 
+    is_closing = state["intent"] in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD)
+    
+    if is_closing:
+        final_audit = state.get("audit_reply", "").strip() or _humanize_text(
+            _build_diagnostic_audit(
+                total_questions=state.get("total_questions", 1),
+                evasion_count=state.get("evasion_count", 0),
+                tech_quiz_count=state.get("tech_quiz_count", 0),
+                stuffiness_detected=state.get("stuffiness_detected", False),
+                matched_terms=state.get("matched_terms", []),
+            )
+        )
+    else:
+        final_audit = ""
+        clean_reply = re.sub(
+            r"\s*(вопросов\s+больше\s+нет[^.!?]*[.!?]?|всего\s+доброго[.!?]?)",
+            "",
+            clean_reply,
+            flags=re.IGNORECASE,
+        ).strip()
+        
     history = list(state.get("dialog_history", []))
     history.append(f"HR: {state['bot_message'].strip()}")
     history.append(f"Кандидат: {clean_reply}")
+
     return {
         "draft_reply": clean_reply,
+        "audit_reply": final_audit,
+        "session_closed": is_closing,
         "dialog_history": history[-MAX_HISTORY_ENTRIES:],
         "revision_count": 0,
         "guardrail_feedback": "",

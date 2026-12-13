@@ -48,7 +48,7 @@ class ScreeningResponse(BaseModel):
     revision_count: int
 
 
-class AgentState(TypedDict):
+class AgentState(TypedDict, total=False):
     bot_message: str
     vacancy_context: str
     profile: dict
@@ -58,10 +58,14 @@ class AgentState(TypedDict):
     evasion_count: int
     total_questions: int
     tech_quiz_count: int
+    candidate_question_rounds: int
+    matched_terms: list[str]
     stuffiness_detected: bool
+    session_closed: bool
     intent: QuestionIntent
     context_facts: list[str]
     draft_reply: str
+    audit_reply: str
     passed_guardrails: bool
     guardrail_feedback: str
     revision_count: int

@@ -130,3 +130,136 @@ async def test_export_battle_log_command_extracts_only_latest_session(tmp_path, 
     assert len(replies) == 1
     assert "3 сообщ." in replies[0]
     assert expected_name in replies[0]
+
+
+@pytest.mark.asyncio
+async def test_handle_bot_message_sends_audit_pair_and_autoexports(monkeypatch):
+    events_order: list[str] = []
+
+    async def fast_sleep(_delay: float) -> None:
+        return None
+
+    async def fake_typing(_chat_id: int, _duration: float) -> None:
+        return None
+
+    async def fake_process(text: str, chat_id: int | None = None) -> dict:
+        return {
+            "intent": QuestionIntent.CLOSING_AUDIT,
+            "draft_reply": "Вопросов больше нет, всего доброго.",
+            "audit_reply": "Сводка первичного скрининга:\n- Всего вопросов от HR-бота: 3.",
+            "session_closed": True,
+        }
+
+    async def fake_send_message(target, text: str, **kwargs) -> None:
+        events_order.append(f"audit:{target}:{text}")
+
+    async def fake_export(entity) -> tuple[str, int]:
+        events_order.append("export")
+        return "chat_test.md", 4
+
+    monkeypatch.setattr(tg_mod.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(tg_mod, "_simulate_human_typing", fake_typing)
+    monkeypatch.setattr(tg_mod.session_manager, "process_bot_message", fake_process)
+    monkeypatch.setattr(tg_mod, "AUTO_SEND", True)
+    monkeypatch.setattr(tg_mod.client, "send_message", fake_send_message)
+    monkeypatch.setattr(tg_mod, "export_battle_log", fake_export)
+
+    class DummyMessage:
+        raw_text = "Не могу подсказать."
+        buttons = None
+        chat = None
+
+        async def respond(self, text: str, **kwargs) -> None:
+            events_order.append(f"reply:{text}")
+
+    await tg_mod._handle_bot_message(DummyMessage(), chat_id=12345)
+    assert len(events_order) == 3
+    assert events_order[0].startswith("reply:Вопросов больше нет")
+    assert events_order[1].startswith("audit:12345:Сводка первичного скрининга:")
+    assert events_order[2] == "export"
+    
+@pytest.mark.asyncio
+async def test_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.setattr(tg_mod, "AUTO_SEND", True)
+
+    import hr_autopilot.graph as graph_mod
+    import hr_autopilot.dictionary as dict_mod
+    from hr_autopilot.dialog_service import ScreeningSessionManager
+
+    monkeypatch.setattr(graph_mod, "PROFILE_PATH", graph_mod.EXAMPLE_PROFILE_PATH)
+    monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
+    monkeypatch.setattr(dict_mod, "SLANG_DICT_PATH", dict_mod.EXAMPLE_SLANG_DICT_PATH)
+
+    manager = ScreeningSessionManager()
+
+    async def no_vacancy(_chat_id: int, _text: str) -> str:
+        return "Python AI Engineer"
+
+    async def no_works(force_refresh: bool = False) -> list:
+        return []
+
+    async def fast_sleep(_delay: float) -> None:
+        return None
+
+    async def fake_typing(_chat_id: int, _duration: float) -> None:
+        return None
+
+    monkeypatch.setattr(manager, "get_vacancy_context", no_vacancy)
+    monkeypatch.setattr(manager, "get_portfolio_works", no_works)
+    monkeypatch.setattr(tg_mod, "session_manager", manager)
+    monkeypatch.setattr(tg_mod.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(tg_mod, "_simulate_human_typing", fake_typing)
+
+    chat_id = 777001
+    transcript: list[tuple[bool, str]] = []
+
+    class FakeMsg:
+        def __init__(self, raw_text: str, out: bool = False) -> None:
+            self.raw_text = raw_text
+            self.out = out
+            self.buttons = None
+            self.chat = None
+            self.date = None
+
+        async def respond(self, text: str, **kwargs) -> None:
+            transcript.append((True, text))
+
+    async def fake_send_message(target, text: str, **kwargs) -> None:
+        if target == chat_id:
+            transcript.append((True, text))
+
+    async def fake_get_messages(_entity, limit: int = 60) -> list[FakeMsg]:
+        return [FakeMsg(t, out=is_out) for is_out, t in reversed(transcript)]
+
+    monkeypatch.setattr(tg_mod.client, "send_message", fake_send_message)
+    monkeypatch.setattr(tg_mod.client, "get_messages", fake_get_messages)
+
+    incoming_steps = [
+        "Здравствуйте! На связи ГигаРекрутер Сбера. Будет удобно прямо сейчас ответить на пару вопросов?",
+        "Расскажите про ваш опыт с Python?",
+        "Остались ли у Вас какие-либо вопросы ко мне?",
+        "Этой информацией о переработках я не располагаю.",
+        "Точные условия уточните на собеседовании.",
+        "Спасибо за интервью! Я передам ваше резюме рекрутеру.",
+        "Вы откликались на несколько вакансий. По какой из них вы хотели бы продолжить диалог?\n1. Python AI\n2. Data Quality\n3. LLM Agents\n4. AI Agent",
+    ]
+
+    for step_text in incoming_steps:
+        transcript.append((False, step_text))
+        await tg_mod._handle_bot_message(FakeMsg(step_text, out=False), chat_id=chat_id)
+
+    outgoing = [text for is_out, text in transcript if is_out]
+    assert len(outgoing) == 6
+    last_out_lower = outgoing[-1].lower()
+    assert "python" in last_out_lower or "пайтон" in last_out_lower
+    assert "Сводка первичного скрининга:" in outgoing[-1]
+    assert "Вопросов больше нет" not in outgoing[-1]
+
+    exported = tmp_path / "chat_export.md"
+    assert exported.exists()
+    exported_text = exported.read_text(encoding="utf-8")
+    assert "На связи ГигаРекрутер Сбера" in exported_text
+    assert "Сводка первичного скрининга:" in exported_text
+    assert "Вы откликались на несколько вакансий" not in exported_text

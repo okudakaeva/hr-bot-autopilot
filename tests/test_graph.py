@@ -13,7 +13,6 @@ def isolate_environment(monkeypatch):
     monkeypatch.setattr(dict_mod, "SLANG_DICT_PATH", dict_mod.EXAMPLE_SLANG_DICT_PATH)
 
 
-
 async def _run(message: str, graph=None, thread_id: str | None = None) -> dict:
     active_graph = graph or build_screening_graph()
     tid = thread_id or f"test-{uuid.uuid4()}"
@@ -29,6 +28,7 @@ async def _run(message: str, graph=None, thread_id: str | None = None) -> dict:
             "passed_guardrails": False,
             "guardrail_feedback": "",
             "revision_count": 0,
+            "audit_reply": ""
         },
         config={"configurable": {"thread_id": tid}},
     )
@@ -59,23 +59,22 @@ async def test_counter_questions_probe_remote_and_overtime():
 
 
 @pytest.mark.asyncio
-async def test_closing_audit_triggers_on_third_evasion():
+async def test_closing_audit_triggers_on_second_evasion():
     graph = build_screening_graph()
     tid = "evasion-thread"
 
     r1 = await _run("К сожалению, этой информацией о процессах и переработках я не располагаю.", graph=graph, thread_id=tid)
     assert r1["evasion_count"] == 1
     assert r1["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
+    assert r1["session_closed"] is False
 
     r2 = await _run("Точные условия по удалёнке уточните на собеседовании.", graph=graph, thread_id=tid)
     assert r2["evasion_count"] == 2
-    assert r2["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
-
-    r3 = await _run("К сожалению, не могу подсказать по этому вопросу.", graph=graph, thread_id=tid)
-    assert r3["evasion_count"] == 3
-    assert r3["intent"] == QuestionIntent.CLOSING_AUDIT
-    assert len(r3["draft_reply"]) > 20
-    assert r3["passed_guardrails"] is True
+    assert r2["intent"] == QuestionIntent.CLOSING_AUDIT
+    assert r2["session_closed"] is True
+    assert len(r2["draft_reply"]) > 20
+    assert "Сводка первичного скрининга:" in r2["audit_reply"]
+    assert r2["passed_guardrails"] is True
 
 
 def test_humanize_text_strips_ai_typography_and_non_keyboard_chars():
@@ -296,13 +295,15 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
     final_res = await _run("Остались ли у Вас какие-либо вопросы ко мне?", graph=graph, thread_id=tid)
     assert final_res["intent"] == QuestionIntent.TECH_QUIZ_OVERLOAD
     assert final_res["stuffiness_detected"] is True
-    assert final_res["total_questions"] == 10
+    assert final_res["session_closed"] is True
+    assert final_res["total_questions"] == 9
     assert final_res["passed_guardrails"] is True
-    assert "Сводка первичного скрининга:" in final_res["draft_reply"]
-    assert "Всего вопросов от HR-бота: 10." in final_res["draft_reply"]
-    assert "ДУШНИЛА ДЕТЕКТЕД" in final_res["draft_reply"]
-    assert "академическо-энциклопедический допрос" in final_res["draft_reply"]
-    assert "чёрный ящик" in final_res["draft_reply"]
+    assert "Вопросов больше нет" in final_res["draft_reply"]
+    assert "Сводка первичного скрининга:" in final_res["audit_reply"]
+    assert "Всего вопросов от HR-бота: 9." in final_res["audit_reply"]
+    assert "ДУШНИЛА ДЕТЕКТЕД" in final_res["audit_reply"]
+    assert "чёрный ящик" in final_res["audit_reply"].lower()
+    assert "Вопросов больше нет" not in final_res["audit_reply"]
 
 
 @pytest.mark.asyncio
@@ -329,6 +330,7 @@ async def test_universal_domain_keywords_support_non_it_profile():
             "passed_guardrails": False,
             "guardrail_feedback": "",
             "revision_count": 0,
+            "audit_reply": ""
         },
         config={"configurable": {"thread_id": "designer-thread"}},
     )
@@ -352,3 +354,79 @@ async def test_service_and_rating_messages_are_ignored_without_incrementing_ques
     assert res["intent"] == QuestionIntent.IGNORE
     assert res["draft_reply"] == ""
     assert res["total_questions"] == 0
+
+
+@pytest.mark.asyncio
+async def test_closed_session_ignores_tail_messages_until_new_vacancy():
+    graph = build_screening_graph()
+    tid = "closed-session-thread"
+
+    await _run("Этой информацией я не располагаю.", graph=graph, thread_id=tid)
+    closing = await _run("Уточните на собеседовании.", graph=graph, thread_id=tid)
+    assert closing["session_closed"] is True
+    assert "Сводка первичного скрининга:" in closing["audit_reply"]
+
+    tail = await _run("Любое сообщение после закрытия?", graph=graph, thread_id=tid)
+    assert tail["intent"] == QuestionIntent.IGNORE
+    assert tail["draft_reply"] == ""
+    assert tail["audit_reply"] == ""
+    assert tail["session_closed"] is True
+
+    reopened = await _run(
+        "Давайте продолжим общение по вакансии Python AI Engineer. Расскажите про стек?",
+        graph=graph,
+        thread_id=tid,
+    )
+    assert reopened["session_closed"] is False
+    assert reopened["intent"] != QuestionIntent.IGNORE
+    assert reopened["total_questions"] == 1
+
+
+def test_dump_profile_extract_log_writes_markdown_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(graph_mod, "LOGS_DIR", tmp_path)
+    log_path = graph_mod.dump_profile_extract_log(
+        profile={"core_stack": ["Python", "TypeScript"]},
+        extract_prompt="SYS_PROMPT",
+        user_payload="USER_PAYLOAD",
+        vacancy_context="AI Engineer",
+    )
+    assert log_path.exists()
+    content = log_path.read_text(encoding="utf-8")
+    assert "SYS_PROMPT" in content
+    assert "USER_PAYLOAD" in content
+    assert '"Python"' in content
+    
+@pytest.mark.asyncio
+async def test_open_turn_strips_early_farewell_and_audit_uses_only_matched_terms(monkeypatch):
+    graph = build_screening_graph()
+    tid = "matched-terms-thread"
+
+    async def fake_llm(*args, **kwargs):
+        return "Расскажите про удалёнку и переработки? Вопросов больше нет, всего доброго."
+
+    monkeypatch.setattr(graph_mod, "_generate_with_llm", fake_llm)
+    ask = await _run("Остались ли у Вас какие-либо вопросы ко мне?", graph=graph, thread_id=tid)
+    assert ask["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
+    assert ask["session_closed"] is False
+    assert "вопросов больше нет" not in ask["draft_reply"].lower()
+    assert "всего доброго" not in ask["draft_reply"].lower()
+
+    await _run("Расскажите про ваш опыт с Python?", graph=graph, thread_id=tid)
+    await _run(
+        "К сожалению, этой информацией о процессах и переработках я не располагаю.",
+        graph=graph,
+        thread_id=tid,
+    )
+    closing = await _run(
+        "Точные детали уточните на собеседовании.",
+        graph=graph,
+        thread_id=tid,
+    )
+    assert closing["intent"] == QuestionIntent.CLOSING_AUDIT
+    assert closing["session_closed"] is True
+
+    audit_lower = closing["audit_reply"].lower()
+    assert "python" in audit_lower or "пайтон" in audit_lower
+    assert "docker" not in audit_lower and "докер" not in audit_lower
+
+

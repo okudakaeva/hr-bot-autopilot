@@ -6,6 +6,7 @@ from hr_autopilot.graph import build_screening_graph, compress_portfolio_facts, 
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.portfolio_loader import fetch_portfolio_works
 from hr_autopilot.schemas import QuestionIntent
+from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
 
 MIN_CPS = 5.5
 MAX_CPS = 7.0
@@ -52,6 +53,9 @@ class _BoundedTTLCache:
 
     def clear(self) -> None:
         self._store.clear()
+        
+    def pop(self, key: int) -> None:
+        self._store.pop(key, None)
 
 
 
@@ -107,6 +111,10 @@ class ScreeningSessionManager:
         thread_id = f"chat:{chat_id}"
         if hasattr(self.graph.checkpointer, "storage"):
             self.graph.checkpointer.storage.pop(thread_id, None)
+        if hasattr(self.graph.checkpointer, "writes"):
+            for key in [k for k in self.graph.checkpointer.writes if k and k[0] == thread_id]:
+                self.graph.checkpointer.writes.pop(key, None)
+
 
     async def process_bot_message(
         self,
@@ -114,6 +122,12 @@ class ScreeningSessionManager:
         chat_id: int | None = None,
         explicit_vacancy_context: str = "",
     ) -> dict:
+        if chat_id is not None and NEW_VACANCY_PATTERN.search(bot_message):
+            self.reset_dialog_memory(chat_id)
+            self._vacancy_cache.pop(chat_id)
+            self._lookup_attempts.pop(chat_id)
+            self._facts_cache.pop(chat_id)
+
         vacancy_context = explicit_vacancy_context.strip()
         if not vacancy_context:
             if chat_id is not None:
@@ -137,6 +151,7 @@ class ScreeningSessionManager:
                 "intent": QuestionIntent.UNKNOWN,
                 "context_facts": [],
                 "draft_reply": "",
+                "audit_reply": "",
                 "passed_guardrails": False,
                 "guardrail_feedback": "",
                 "revision_count": 0,
