@@ -51,21 +51,21 @@ _**AI ГигаЧат**_ вежливо и строго по регламенту
 * 🗂 **Deep Portfolio & Two-Stage Inference:** Автоматическое подтягивание закреплённых репозиториев GitHub (`Pinned`) с
   чтением `README.md` и `ROADMAP.md` (или очищенного HTML/OpenGraph для любых других витрин с предохранителем 512 КБ),
   смысловой отбор секций и однократная на сессию LLM-компрессия фактов под вакансию (`temperature=0.1`) с кэшированием
-  в `BoundedTTLCache` и graceful degradation при отсутствии API-ключа.
+  в `BoundedTTLCache` и graceful degradation при отсутствии API-ключа. Загрузка локальных PDF-резюме `master.pdf` + ролевые маски `data/resumes/*.pdf` (LoadedResume, ResolvedResumeBundle с фолбэком default_role - `default.pdf`) и трассировка всех логов в `logs/` (`profile_extract_*.md`, `profile_final_*.md`, `draft_prompt_*.md`, `console_tg_*.log`, `console_max_*.log`)
 * 🛡 **Contracts & Validation:** `Pydantic v2` — строгие схемы состояний и структурированный вывод без сюрпризов.
 * ⚡ **API & Session Caching:** `FastAPI` + встроенный `BoundedTTLCache` для кэширования контекста вакансий и витрины
   портфолио без утечек памяти.
 * ⌨ **Universal Config & Anti-Frod Normalization:** Полная настройка под любую профессию через внешние
-  JSON-конфиги (`candidate_profile.json` с `domain_keywords`, `prompts.json` с кастомными диагностиками и
+  JSON-конфиги (`candidate_profile.json`, `prompts.json` с кастомными диагностиками и
   эпилогом, `slang_dictionary.json` с падежным согласованием), очистка AI-типографики и белый список символов клавиатуры
   без повреждения URL. **Эмулируй симуляцию правильно!**
 * 💬 **Telegram Userbot:** `Telethon` — автономный клиентский адаптер с имитацией естественного времени чтения и набора
   текста, управлением сессией через «Избранное» (`/reset`, `/last`, `/refresh`) и автоматической оценкой ботов по шкале
-  звёзд (`★★☆☆☆`).
+  звёзд (`★★☆☆☆`), отметка «`прочитано`» (send_read_acknowledge) перед набором ответа и прямой клик по кнопке оценки btn.click() с логированием статуса.
 * 📱 **MAX Bot Adapter:** `httpx` — асинхронный Long Polling клиент для мессенджера MAX с поддержкой сброса
-  памяти (`/reset`), игнорированием технических заглушек и проверкой SSL (`MAX_SSL_CA_BUNDLE`).
-* 🧪 **Testing:** `pytest` + `pytest-asyncio` — 59 регрессионных тестов роутинга, памяти диалога, парсеров, кэшей, ботов
-  и guardrails.
+  памяти (`/reset`), обновлением профиля (`/refresh`), записью общего консольного лога, игнорированием технических заглушек и проверкой SSL (`MAX_SSL_CA_BUNDLE`).
+* 🧪 **Testing:** `pytest` + `pytest-asyncio` — 71 регрессионный тест: роутинга, памяти диалога, парсеров, кэшей, ботов
+  и guardrails + единая изоляция под флагом `RUN_LIVE_LLM`.
 
 ## 🚀 Быстрый старт
 
@@ -77,6 +77,10 @@ cp .env.example .env
 cp data/candidate_profile.example.json data/candidate_profile.json
 cp data/prompts.example.json data/prompts.json
 cp data/slang_dictionary.example.json data/slang_dictionary.json
+
+# Опционально (рекомендуется): положите PDF-резюме в data/resumes/
+# master.pdf (полная база фактов), default.pdf (базовая маска), <role>.pdf (профильные роли)
+mkdir -p data/resumes
 ```
 
 2. Прогоните тесты и запустите нужный режим:
@@ -104,7 +108,7 @@ python -m hr_autopilot.max_bot
 | **`/reset`**   | Сбрасывает память диалога (`MemorySaver`), счётчики вопросов и кэш перед новым скринингом                                             |
 | **`/last`**    | Подхватывает последнее непроработанное сообщение от HR-бота (если пришло до запуска скрипта)                                          |
 | **`/refresh`** | Принудительно обновляет кэш портфолио (`Pinned` репозитории + `README.md` / `ROADMAP.md`)                                             |
-| **`/export`**  | Выгружает последний диалог (от приветствия рекрут-бота) в готовый Markdown-файл с датой и временем (`chat_YYYY-MM-DD_HH.MM-HH.MM.md`) |
+| **`/export`**  | Выгружает последний диалог (от приветствия рекрут-бота) в готовый Markdown-файл с датой и временем (`logs/chat_YYYY-MM-DD_HH.MM-HH.MM.md`) |
 
 ## 🔮 Coming Soon: v5.157.3456789 (Enterprise Distributed Edition)
 
