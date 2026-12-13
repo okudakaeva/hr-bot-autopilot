@@ -20,6 +20,12 @@ USER_AGENT = (
 )
 MAX_FETCH_BYTES = 512 * 1024
 RAW_GH_HOST = "https://raw.githubusercontent.com"
+TOKEN_PATTERN = re.compile(r"[a-zа-яё0-9+#\-]{2,}")
+
+
+def _tokenize(text: str) -> set[str]:
+    return set(TOKEN_PATTERN.findall(text.lower()))
+
 
 def resolve_primary_profile_url(profile: dict) -> str:
     return str(profile.get("portfolio_profile") or "").strip()
@@ -78,11 +84,11 @@ def extract_relevant_doc_sections(
     if not query.strip():
         return "\n\n".join(body for _, body in meaningful[:max_sections])
 
-    q_tokens = set(re.findall(r"[a-zа-яё0-9+#\-]{2,}", query.lower()))
+    q_tokens = _tokenize(query)
 
     def _section_score(item: tuple[str, str]) -> tuple[int, int]:
         heading, body = item
-        s_tokens = set(re.findall(r"[a-zа-яё0-9+#\-]{2,}", f"{heading} {body}".lower()))
+        s_tokens = _tokenize(f"{heading} {body}")
         overlap = len(q_tokens & s_tokens)
         is_arch = 1 if re.search(r"(архитектур|стек|возможност|решен|pipeline|пайплайн|roadmap)", heading, re.I) else 0
         return (overlap, is_arch)
@@ -347,13 +353,11 @@ def select_relevant_works(
     if not vacancy_context.strip():
         return works[:limit]
 
-    vac_tokens = {
-        tok for tok in re.findall(r"[a-zа-яё0-9+#\-]{2,}", vacancy_context.lower())
-    }
+    vac_tokens = _tokenize(vacancy_context)
 
     def _score(work: PortfolioWork) -> tuple[int, int]:
         haystack = f"{work.title} {work.summary} {work.details} {' '.join(work.tags)}".lower()
-        work_tokens = set(re.findall(r"[a-zа-яё0-9+#\-]{2,}", haystack))
+        work_tokens = _tokenize(haystack)
         overlap = len(vac_tokens & work_tokens)
         has_rich_info = 1 if (work.details or work.summary) else 0
         return (overlap, has_rich_info)

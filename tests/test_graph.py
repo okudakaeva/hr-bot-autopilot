@@ -395,6 +395,36 @@ def test_dump_profile_extract_log_writes_markdown_file(tmp_path, monkeypatch):
     assert "SYS_PROMPT" in content
     assert "USER_PAYLOAD" in content
     assert '"Python"' in content
+
+    
+def test_dump_profile_final_log_writes_markdown_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(graph_mod, "LOGS_DIR", tmp_path)
+    log_path = graph_mod.dump_profile_final_log(
+        raw_response='["Факт 1", "Факт 2"]',
+        extracted_facts=["Факт 1", "Факт 2"],
+        vacancy_context="AI Engineer",
+    )
+    assert log_path.exists()
+    assert log_path.name.startswith("profile_final_")
+    content = log_path.read_text(encoding="utf-8")
+    assert "AI Engineer" in content
+    assert '"Факт 1"' in content
+
+    
+def test_dump_draft_prompt_log_writes_markdown_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(graph_mod, "LOGS_DIR", tmp_path)
+    log_path = graph_mod.dump_draft_prompt_log(
+        system_prompt="DRAFT_SYS",
+        user_prompt="DRAFT_USER",
+        is_retry=True,
+    )
+    assert log_path.exists()
+    assert log_path.name.startswith("draft_prompt_")
+    content = log_path.read_text(encoding="utf-8")
+    assert "DRAFT_SYS" in content
+    assert "DRAFT_USER" in content
+    assert "`True`" in content
+
     
 @pytest.mark.asyncio
 async def test_open_turn_strips_early_farewell_and_audit_uses_only_matched_terms(monkeypatch):

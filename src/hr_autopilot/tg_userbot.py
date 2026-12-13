@@ -2,9 +2,12 @@ import asyncio
 import os
 import random
 from dotenv import load_dotenv
-from pathlib import Path
 from telethon import TelegramClient, events
-from hr_autopilot.dialog_service import ScreeningSessionManager, estimate_human_delays
+from hr_autopilot.dialog_service import (
+    ScreeningSessionManager,
+    estimate_human_delays,
+    write_battle_log,
+)
 from hr_autopilot.schemas import QuestionIntent
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
 
@@ -123,15 +126,12 @@ async def export_battle_log(entity) -> tuple[str, int]:
     else:
         filename = "chat_export.md"
 
-    lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
-    for m in chronological:
-        text = (m.raw_text or "").strip()
-        author = "🦾 HR-Bot Autopilot (GigaChat):" if m.out else "🤖 ГигаРекрутер:"
-        quoted = "\n".join(f"> {line}" for line in text.splitlines())
-        lines.append(f"> **{author}**\n{quoted}\n\n---\n")
-
-    Path(filename).write_text("\n".join(lines), encoding="utf-8")
+    write_battle_log(
+        filename,
+        [(bool(m.out), (m.raw_text or "").strip()) for m in chronological],
+    )
     return filename, len(chronological)
+
 
 
 @client.on(events.NewMessage(from_users=TARGET_BOT))

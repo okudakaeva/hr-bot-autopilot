@@ -2,8 +2,11 @@ import asyncio
 import os
 import httpx
 from dotenv import load_dotenv
-from pathlib import Path
-from hr_autopilot.dialog_service import ScreeningSessionManager, estimate_human_delays
+from hr_autopilot.dialog_service import (
+    ScreeningSessionManager,
+    estimate_human_delays,
+    write_battle_log,
+)
 from hr_autopilot.schemas import QuestionIntent
 from datetime import datetime
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
@@ -21,13 +24,7 @@ def _export_max_battle_log(chat_id: int) -> tuple[str, int]:
     entries = _session_logs.get(chat_id, [])
     ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H.%M")
     filename = f"chat_max_{chat_id}_{ts}.md"
-    lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
-    for is_out, body in entries:
-        author = "🦾 HR-Bot Autopilot (GigaChat):" if is_out else "🤖 ГигаРекрутер:"
-        quoted = "\n".join(f"> {line}" for line in body.splitlines())
-        lines.append(f"> **{author}**\n{quoted}\n\n---\n")
-
-    Path(filename).write_text("\n".join(lines), encoding="utf-8")
+    write_battle_log(filename, entries)
     return filename, len(entries)
 
 

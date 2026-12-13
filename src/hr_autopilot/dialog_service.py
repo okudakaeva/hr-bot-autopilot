@@ -2,6 +2,7 @@ from collections import OrderedDict
 import random
 import time
 import uuid
+from pathlib import Path
 from hr_autopilot.graph import build_screening_graph, compress_portfolio_facts, load_profile
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.portfolio_loader import fetch_portfolio_works
@@ -13,6 +14,17 @@ MAX_CPS = 7.0
 MAX_TYPING_SECONDS = 28.0
 DEFAULT_CACHE_MAXSIZE = 512
 DEFAULT_CACHE_TTL_SECONDS = 86_400.0
+
+
+def write_battle_log(filename: str, entries: list[tuple[bool, str]]) -> Path:
+    lines: list[str] = [f"## 🎭 Боевой лог скрининга ({filename})\n"]
+    for is_out, body in entries:
+        author = "🦾 HR-Bot Autopilot (GigaChat):" if is_out else "🤖 ГигаРекрутер:"
+        quoted = "\n".join(f"> {line}" for line in body.splitlines())
+        lines.append(f"> **{author}**\n{quoted}\n\n---\n")
+    out_path = Path(filename)
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    return out_path
 
 
 class _BoundedTTLCache:

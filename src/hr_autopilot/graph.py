@@ -52,8 +52,72 @@ EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
 PROMPTS_PATH = DATA_DIR / "prompts.json"
 EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 LOGS_DIR = Path(__file__).resolve().parents[2] / "logs"
+DEFAULT_LLM_BASE_URL = "https://foundation-models.api.cloud.ru/v1"
+DEFAULT_LLM_MODEL = "GigaChat/GigaChat-4-708B-A41"
 
 load_dotenv()
+
+
+async def _chat_completion(
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+) -> str | None:
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    if not api_key:
+        return None
+    base_url = os.getenv("LLM_BASE_URL", DEFAULT_LLM_BASE_URL)
+    client = _get_llm_client(api_key, base_url)
+    response = await client.chat.completions.create(
+        model=os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL),
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=temperature,
+        max_tokens=1500,
+        extra_body={"provider": {"sort": "price"}},
+    )
+    return (response.choices[0].message.content or "").strip()
+
+
+def _write_markdown_log(
+    prefix: str,
+    title: str,
+    sections: list[str],
+    with_ms: bool = False,
+) -> Path:
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    fmt = "%Y-%m-%d_%H.%M.%S_%f" if with_ms else "%Y-%m-%d_%H.%M.%S"
+    ts = datetime.now().astimezone().strftime(fmt)
+    if with_ms:
+        ts = ts[:-3]
+    log_path = LOGS_DIR / f"{prefix}_{ts}.md"
+    content = "\n".join([f"# {title} ({ts})", "", *sections, ""])
+    log_path.write_text(content, encoding="utf-8")
+    return log_path
+
+
+def _classify_patch(
+    intent: QuestionIntent,
+    evasion_count: int,
+    total_questions: int,
+    tech_quiz_count: int,
+    candidate_question_rounds: int,
+    matched_terms: list[str],
+    stuffiness_detected: bool,
+    session_closed: bool = False,
+) -> dict:
+    return {
+        "intent": intent,
+        "evasion_count": evasion_count,
+        "total_questions": total_questions,
+        "tech_quiz_count": tech_quiz_count,
+        "candidate_question_rounds": candidate_question_rounds,
+        "matched_terms": matched_terms,
+        "stuffiness_detected": stuffiness_detected,
+        "session_closed": session_closed,
+    }
 
 
 def _inflect_slang(
@@ -213,19 +277,9 @@ async def _generate_with_llm(
         f"Сформулируй ответ кандидата.{retry_hint}"
     )
 
-    base_url = os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1")
-    client = _get_llm_client(api_key, base_url)
-    response = await client.chat.completions.create(
-        model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.35,
-        max_tokens=1500,
-        extra_body={"provider": {"sort": "price"}},
-    )
-    return (response.choices[0].message.content or "").strip()
+    dump_draft_prompt_log(system_prompt, user_prompt, is_retry=is_retry)
+
+    return await _chat_completion(system_prompt, user_prompt, temperature=0.35)
 
 
 def dump_profile_extract_log(
@@ -234,13 +288,10 @@ def dump_profile_extract_log(
     user_payload: str,
     vacancy_context: str = "",
 ) -> Path:
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H.%M.%S")
-    log_path = LOGS_DIR / f"profile_extract_{ts}.md"
-    content = "\n".join(
+    return _write_markdown_log(
+        "profile_extract",
+        "Лог экстракта профиля",
         [
-            f"# Лог экстракта профиля ({ts})",
-            "",
             "## 1. Входной объект `profile`",
             "```json",
             json.dumps(profile, ensure_ascii=False, indent=2),
@@ -260,11 +311,60 @@ def dump_profile_extract_log(
             "```text",
             user_payload,
             "```",
-            "",
-        ]
+        ],
     )
-    log_path.write_text(content, encoding="utf-8")
-    return log_path
+
+
+def dump_profile_final_log(
+    raw_response: str,
+    extracted_facts: list[str],
+    vacancy_context: str = "",
+) -> Path:
+    return _write_markdown_log(
+        "profile_final",
+        "Итог экстракции профиля",
+        [
+            "## 1. Контекст вакансии",
+            "```text",
+            vacancy_context or "(пусто)",
+            "```",
+            "",
+            "## 2. Сырой ответ модели",
+            "```text",
+            raw_response or "(пусто)",
+            "```",
+            "",
+            "## 3. Разобранные факты (`extracted_facts`)",
+            "```json",
+            json.dumps(extracted_facts, ensure_ascii=False, indent=2),
+            "```",
+        ],
+    )
+
+
+def dump_draft_prompt_log(
+    system_prompt: str,
+    user_prompt: str,
+    is_retry: bool = False,
+) -> Path:
+    return _write_markdown_log(
+        "draft_prompt",
+        "Итоговый промпт генерации ответа",
+        [
+            f"- Повторная генерация (`is_retry`): `{is_retry}`",
+            "",
+            "## 1. System prompt (`system_prompt`)",
+            "```text",
+            system_prompt,
+            "```",
+            "",
+            "## 2. User prompt (`user_prompt`)",
+            "```text",
+            user_prompt,
+            "```",
+        ],
+        with_ms=True,
+    )
 
 
 def _collect_allowed_urls(profile: dict) -> tuple[str, set[str]]:
@@ -323,25 +423,20 @@ async def compress_portfolio_facts(
     dump_profile_extract_log(profile, extract_prompt, user_payload, vacancy_context)
 
     try:
-        base_url = os.getenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1")
-        client = _get_llm_client(api_key, base_url)
-        response = await client.chat.completions.create(
-            model=os.getenv("LLM_MODEL", "GigaChat/GigaChat-4-708B-A41"),
-            messages=[
-                {"role": "system", "content": extract_prompt},
-                {"role": "user", "content": user_payload},
-            ],
-            temperature=0.1,
-            max_tokens=1500,
-            extra_body={"provider": {"sort": "price"}},
-        )
-        raw_text = (response.choices[0].message.content or "").strip()
+        raw_text = (await _chat_completion(extract_prompt, user_payload, temperature=0.1)) or ""
         json_match = re.search(r"\[.*\]", raw_text, flags=re.S)
         if not json_match:
+            dump_profile_final_log(raw_text, [], vacancy_context)
             return []
         parsed = json.loads(json_match.group(0))
-        if isinstance(parsed, list):
-            return [str(item).strip() for item in parsed if str(item).strip()][:8]
+        extracted = (
+            [str(item).strip() for item in parsed if str(item).strip()][:8]
+            if isinstance(parsed, list)
+            else []
+        )
+        dump_profile_final_log(raw_text, extracted, vacancy_context)
+        return extracted
+
     except Exception as exc:
         print(f"[FACT EXTRACTION ERROR]: {type(exc).__name__}: {exc}")
 
@@ -380,16 +475,16 @@ def classify_node(state: AgentState) -> dict:
         matched_terms = []
         stuffiness_detected = False
     elif session_closed or IGNORE_PATTERN.search(text):
-        return {
-            "intent": QuestionIntent.IGNORE,
-            "evasion_count": evasion_count,
-            "total_questions": total_questions,
-            "tech_quiz_count": tech_quiz_count,
-            "candidate_question_rounds": cq_rounds,
-            "matched_terms": matched_terms,
-            "stuffiness_detected": stuffiness_detected,
-            "session_closed": session_closed,
-        }
+        return _classify_patch(
+            QuestionIntent.IGNORE,
+            evasion_count,
+            total_questions,
+            tech_quiz_count,
+            cq_rounds,
+            matched_terms,
+            stuffiness_detected,
+            session_closed,
+        )
 
     is_real_question = "?" in text and not NON_QUESTION_PROMPT_PATTERN.search(text)
     new_total = total_questions + (1 if is_real_question else 0)
@@ -405,16 +500,15 @@ def classify_node(state: AgentState) -> dict:
         new_evasion = evasion_count + 1
         new_cq_rounds = cq_rounds + 1
         should_close = new_evasion >= EVASION_THRESHOLD or new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS
-        return {
-            "intent": QuestionIntent.CLOSING_AUDIT if should_close else QuestionIntent.CANDIDATE_QUESTIONS,
-            "evasion_count": new_evasion,
-            "total_questions": new_total,
-            "tech_quiz_count": tech_quiz_count,
-            "candidate_question_rounds": new_cq_rounds,
-            "matched_terms": matched_terms,
-            "stuffiness_detected": stuffiness_detected,
-            "session_closed": False,
-        }
+        return _classify_patch(
+            QuestionIntent.CLOSING_AUDIT if should_close else QuestionIntent.CANDIDATE_QUESTIONS,
+            new_evasion,
+            new_total,
+            tech_quiz_count,
+            new_cq_rounds,
+            matched_terms,
+            stuffiness_detected,
+        )
 
     detected_intent: QuestionIntent | None = None
     for intent, pattern in INTENT_PATTERNS:
@@ -437,39 +531,36 @@ def classify_node(state: AgentState) -> dict:
     if detected_intent == QuestionIntent.CANDIDATE_QUESTIONS:
         new_cq_rounds = cq_rounds + 1
         if is_stuffiness:
-            return {
-                "intent": QuestionIntent.TECH_QUIZ_OVERLOAD,
-                "evasion_count": evasion_count,
-                "total_questions": new_total,
-                "tech_quiz_count": new_tech_quiz,
-                "candidate_question_rounds": new_cq_rounds,
-                "matched_terms": matched_terms,
-                "stuffiness_detected": True,
-                "session_closed": False,
-            }
+            return _classify_patch(
+                QuestionIntent.TECH_QUIZ_OVERLOAD,
+                evasion_count,
+                new_total,
+                new_tech_quiz,
+                new_cq_rounds,
+                matched_terms,
+                True,
+            )
         if new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS:
-            return {
-                "intent": QuestionIntent.CLOSING_AUDIT,
-                "evasion_count": evasion_count,
-                "total_questions": new_total,
-                "tech_quiz_count": new_tech_quiz,
-                "candidate_question_rounds": new_cq_rounds,
-                "matched_terms": matched_terms,
-                "stuffiness_detected": is_stuffiness,
-                "session_closed": False,
-            }
+            return _classify_patch(
+                QuestionIntent.CLOSING_AUDIT,
+                evasion_count,
+                new_total,
+                new_tech_quiz,
+                new_cq_rounds,
+                matched_terms,
+                is_stuffiness,
+            )
         cq_rounds = new_cq_rounds
 
-    return {
-        "intent": detected_intent,
-        "evasion_count": evasion_count,
-        "total_questions": new_total,
-        "tech_quiz_count": new_tech_quiz,
-        "candidate_question_rounds": cq_rounds,
-        "matched_terms": matched_terms,
-        "stuffiness_detected": is_stuffiness,
-        "session_closed": False,
-    }
+    return _classify_patch(
+        detected_intent,
+        evasion_count,
+        new_total,
+        new_tech_quiz,
+        cq_rounds,
+        matched_terms,
+        is_stuffiness,
+    )
 
 
 def retrieve_node(state: AgentState) -> dict:
