@@ -20,11 +20,6 @@ def isolate_templates(monkeypatch):
     monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
     monkeypatch.setattr(ds_mod, "load_profile", lambda: graph_mod.load_profile(graph_mod.EXAMPLE_PROFILE_PATH))
 
-    async def fake_fetch_portfolio(profile: dict) -> list:
-        return []
-
-    monkeypatch.setattr(ds_mod, "fetch_portfolio_works", fake_fetch_portfolio)
-
 
 def _wrap_initial_state(payload: dict) -> str:
     escaped = html_lib.escape(json.dumps(payload, ensure_ascii=False))
@@ -137,7 +132,6 @@ async def test_session_manager_caches_vacancy_and_respects_attempt_limit(monkeyp
         return None
 
     monkeypatch.setattr("hr_autopilot.dialog_service.resolve_vacancy_from_message", fake_resolve)
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
 
     manager = ScreeningSessionManager(max_lookup_attempts=2)
 
@@ -167,7 +161,6 @@ async def test_session_manager_evicts_expired_and_overflow_cache_entries(monkeyp
         return VacancyData(id=str(calls), title="AI Engineer", company="СБЕР")
 
     monkeypatch.setattr("hr_autopilot.dialog_service.resolve_vacancy_from_message", fake_resolve)
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
 
     manager = ScreeningSessionManager(cache_maxsize=2, cache_ttl_seconds=60.0)
     await manager.process_bot_message("msg 1", chat_id=1)
@@ -192,7 +185,6 @@ async def test_session_manager_tracks_dialog_history_and_evasion_per_chat(monkey
         return None
 
     monkeypatch.setattr("hr_autopilot.dialog_service.resolve_vacancy_from_message", fake_resolve)
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
 
     manager = ScreeningSessionManager()
 
@@ -233,7 +225,6 @@ async def test_session_manager_compresses_and_caches_facts_once_per_session(monk
     monkeypatch.setattr(ds_mod, "resolve_vacancy_from_message", fake_resolve)
     monkeypatch.setattr(ds_mod, "fetch_portfolio_works", fake_fetch)
     monkeypatch.setattr(ds_mod, "compress_portfolio_facts", fake_compress)
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
 
     manager = ScreeningSessionManager()
 

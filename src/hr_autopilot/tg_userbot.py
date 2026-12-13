@@ -78,6 +78,7 @@ async def _handle_bot_message(message, chat_id: int) -> None:
         read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
         print(f"⏳ [Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
         await asyncio.sleep(read_delay)
+        await client.send_read_acknowledge(chat_id, message)
         await _simulate_human_typing(chat_id, typing_delay)
         await message.respond(reply, link_preview=False)
         print(f"🚀 [Отправлено в чат]: {reply}")

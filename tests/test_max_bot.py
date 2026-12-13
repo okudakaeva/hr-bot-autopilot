@@ -18,11 +18,6 @@ def test_resolve_ssl_verify_uses_custom_ca_bundle(monkeypatch):
 async def test_max_bot_ignores_service_messages_without_sending(monkeypatch):
     sent_calls: list[dict] = []
 
-    async def fake_works(force_refresh: bool = False):
-        return []
-
-    monkeypatch.setattr(max_mod.session_manager, "get_portfolio_works", fake_works)
-
     class DummyClient:
         async def post(self, url, **kwargs):
             sent_calls.append({"url": url, **kwargs})
@@ -116,7 +111,6 @@ async def test_max_bot_sends_audit_pair_and_autoexports(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
 
     import hr_autopilot.graph as graph_mod
     import hr_autopilot.dictionary as dict_mod
@@ -131,9 +125,6 @@ async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore
     async def no_vacancy(_chat_id: int, _text: str) -> str:
         return "Python AI Engineer"
 
-    async def no_works(force_refresh: bool = False) -> list:
-        return []
-
     async def fast_sleep(_delay: float) -> None:
         return None
 
@@ -141,7 +132,6 @@ async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore
         return None
 
     monkeypatch.setattr(manager, "get_vacancy_context", no_vacancy)
-    monkeypatch.setattr(manager, "get_portfolio_works", no_works)
     monkeypatch.setattr(max_mod, "session_manager", manager)
     monkeypatch.setattr(max_mod.asyncio, "sleep", fast_sleep)
     monkeypatch.setattr(max_mod, "_simulate_human_typing", fake_typing)

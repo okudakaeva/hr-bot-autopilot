@@ -181,7 +181,6 @@ async def test_handle_bot_message_sends_audit_pair_and_autoexports(monkeypatch):
 @pytest.mark.asyncio
 async def test_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.setattr(tg_mod, "AUTO_SEND", True)
 
     import hr_autopilot.graph as graph_mod
@@ -197,9 +196,6 @@ async def test_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_pat
     async def no_vacancy(_chat_id: int, _text: str) -> str:
         return "Python AI Engineer"
 
-    async def no_works(force_refresh: bool = False) -> list:
-        return []
-
     async def fast_sleep(_delay: float) -> None:
         return None
 
@@ -207,7 +203,6 @@ async def test_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_pat
         return None
 
     monkeypatch.setattr(manager, "get_vacancy_context", no_vacancy)
-    monkeypatch.setattr(manager, "get_portfolio_works", no_works)
     monkeypatch.setattr(tg_mod, "session_manager", manager)
     monkeypatch.setattr(tg_mod.asyncio, "sleep", fast_sleep)
     monkeypatch.setattr(tg_mod, "_simulate_human_typing", fake_typing)

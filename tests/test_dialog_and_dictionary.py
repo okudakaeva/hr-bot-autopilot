@@ -29,13 +29,7 @@ def test_estimate_human_delays_respects_bounds():
 
 @pytest.mark.asyncio
 async def test_session_manager_reset_dialog_memory_clears_question_counters(monkeypatch):
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
     manager = ScreeningSessionManager()
-
-    async def fake_works(force_refresh: bool = False):
-        return []
-
-    monkeypatch.setattr(manager, "get_portfolio_works", fake_works)
 
     r1 = await manager.process_bot_message("Расскажите про ваш стек на Python?", chat_id=909)
     assert r1["total_questions"] == 1

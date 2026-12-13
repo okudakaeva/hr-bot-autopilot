@@ -270,7 +270,9 @@ async def _generate_with_llm(
         f"{history_block}"
         f"Вопрос HR-бота: {bot_message}\n"
         f"Подтверждённые факты кандидата: {json.dumps(facts, ensure_ascii=False)}\n"
-        "Не повторяй ссылку на репозиторий, если она уже использовалась в предыдущем твоём ответе — бери другой релевантный проект из списка фактов."
+        "Вставляй ссылку на репозиторий только когда она прямо подтверждает ответ по существу "
+        "(не чаще чем через ход, и не на короткие отбивки вроде «Готовы продолжить?»); "
+        "если репозиторий уже упоминался в последних ответах, выбери другой проект из списка фактов."
         f"Сформулируй ответ кандидата.{retry_hint}"
     )
 
@@ -528,7 +530,7 @@ def classify_node(state: AgentState) -> dict:
 
     if detected_intent == QuestionIntent.CANDIDATE_QUESTIONS:
         new_cq_rounds = cq_rounds + 1
-        if is_stuffiness:
+        if is_stuffiness and new_cq_rounds > 1:
             return _classify_patch(
                 QuestionIntent.TECH_QUIZ_OVERLOAD,
                 evasion_count,
@@ -545,6 +547,7 @@ def classify_node(state: AgentState) -> dict:
                 is_stuffiness,
             )
         cq_rounds = new_cq_rounds
+
 
     return _classify_patch(
         detected_intent,

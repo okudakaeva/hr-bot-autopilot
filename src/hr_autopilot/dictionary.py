@@ -134,6 +134,7 @@ COURTESY_QUESTION_PATTERNS: tuple[str, ...] = (
     r"остались\s+ли\s+у\s+вас\s+(какие-либо|другие)\s+вопросы",
     r"вопросы\s+ко\s+мне",
     r"есть\s+ли\s+вопросы",
+    r"чем\s+вас\s+заинтересовала\s+(данная|эта|наша)\s+вакансия",
 )
 
 NON_QUESTION_PROMPT_PATTERN = re.compile(

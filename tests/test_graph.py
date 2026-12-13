@@ -7,7 +7,6 @@ import hr_autopilot.dictionary as dict_mod
 
 @pytest.fixture(autouse=True)
 def isolate_environment(monkeypatch):
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.setattr(graph_mod, "PROFILE_PATH", graph_mod.EXAMPLE_PROFILE_PATH)
     monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
     monkeypatch.setattr(dict_mod, "SLANG_DICT_PATH", dict_mod.EXAMPLE_SLANG_DICT_PATH)
@@ -291,10 +290,15 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
         res = await _run(q, graph=graph, thread_id=tid)
         assert res["total_questions"] == idx
 
-    final_res = await _run("Остались ли у Вас какие-либо вопросы ко мне?", graph=graph, thread_id=tid)
+    first_cq = await _run("Остались ли у Вас какие-либо вопросы ко мне?", graph=graph, thread_id=tid)
+    assert first_cq["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
+    assert first_cq["session_closed"] is False
+
+    final_res = await _run("Остались ли у Вас другие вопросы?", graph=graph, thread_id=tid)
     assert final_res["intent"] == QuestionIntent.TECH_QUIZ_OVERLOAD
     assert final_res["stuffiness_detected"] is True
     assert final_res["session_closed"] is True
+
     assert final_res["total_questions"] == 9
     assert final_res["passed_guardrails"] is True
     assert "Вопросов больше нет" in final_res["draft_reply"]

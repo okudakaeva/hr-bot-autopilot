@@ -148,8 +148,13 @@ class ScreeningSessionManager:
                 vac = await resolve_vacancy_from_message(bot_message)
                 vacancy_context = vac.to_context() if vac else ""
 
+        effective_vacancy_context = vacancy_context or bot_message.strip()
         portfolio_works = await self.get_portfolio_works()
-        compressed_facts = await self.get_compressed_facts(chat_id, vacancy_context, portfolio_works)
+        compressed_facts = await self.get_compressed_facts(
+            chat_id,
+            effective_vacancy_context,
+            portfolio_works,
+        )
         thread_id = f"chat:{chat_id}" if chat_id is not None else f"stateless:{uuid.uuid4()}"
         config = {"configurable": {"thread_id": thread_id}}
 
