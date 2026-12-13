@@ -6,6 +6,7 @@
 data/candidate_profile.json
 data/prompts.json
 data/slang_dictionary.json
+data/resumes/*.pdf
 *.txt
 chat_*.md
 todo.md

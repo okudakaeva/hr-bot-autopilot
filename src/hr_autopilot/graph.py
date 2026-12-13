@@ -36,6 +36,7 @@ from hr_autopilot.portfolio_loader import (
     extract_relevant_doc_sections,
     select_relevant_works,
 )
+from hr_autopilot.resume_loader import load_resume_texts, select_relevant_resume
 
 MIN_REPLY_CHARS = 20
 MIN_REPLY_WORDS = 3
@@ -387,10 +388,15 @@ async def compress_portfolio_facts(
     if not api_key:
         return []
 
+    resume_block = select_relevant_resume(
+        load_resume_texts(),
+        vacancy_context=vacancy_context,
+    )
+
     selected = select_relevant_works(
         portfolio_works,
         vacancy_context=vacancy_context,
-        limit=4,
+        limit=6,
     )
     chunks: list[str] = []
     for work in selected:
@@ -401,40 +407,66 @@ async def compress_portfolio_facts(
             max_sections=2,
         )
         block = f"{header}\n{cleaned_sections}" if cleaned_sections else header
-        chunks.append(block[:1400])
+        chunks.append(block[:1200])
 
     raw_works = "\n\n".join(chunks)
-    if not raw_works.strip() and not vacancy_context.strip():
+    if not raw_works.strip() and not resume_block.strip() and not vacancy_context.strip():
         return []
 
-    extract_prompt = (
-        "Извлеки 8-10 кратких, точных фактов об опыте, проектах и навыках кандидата, "
-        "наиболее релевантных указанной вакансии. Запрещено выдумывать факты, которых нет в исходных данных. "
-        "Сохраняй точные URL-ссылки на репозитории из исходных данных, не заменяя логин автора."
-        "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
+    inventory_prompt = (
+        "Шаг 1 (полная инвентаризация без количественного лимита): выпиши все подтверждённые "
+        "технологии, архитектурные паттерны (SOLID, стейт-машины, асинхронный I/O, кэширование, тесты) "
+        "и проекты кандидата (включая TypeScript/Frontend и пет-проекты) для целевой роли "
+        "IT-разработчик / AI Engineer. Не выдумывай факты и сохраняй точные URL каждого репозитория."
     )
-    user_payload = (
-        f"Вакансия:\n{vacancy_context[:2500]}\n\n"
+    inventory_payload = (
         f"Профиль кандидата: стек={', '.join(profile.get('core_stack', []))}; "
         f"достижения={'; '.join(profile.get('key_achievements', []))}\n\n"
-        f"Портфолио и документация:\n{raw_works[:6000]}"
+        f"{resume_block}\n\n"
+        f"Портфолио и документация:\n{raw_works[:7200]}"
     )
 
-    dump_profile_extract_log(profile, extract_prompt, user_payload, vacancy_context)
+    extract_prompt = (
+        "Шаг 2 (ролевой маппинг под вакансию): на основе полной инвентаризации отбери 8-10 кратких, "
+        "точных фактов с оценкой релевантности под вакансию. НЕ выкидывай TypeScript/Frontend-проекты "
+        "(включая breathe-rhythm и existential-soul-engine): транслируй их архитектурную ценность "
+        "(SOLID, стейт-машины, асинхронный I/O) строго под их собственными URL, не подменяя логин автора. "
+        "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
+    )
+
+    combined_extract_prompt = (
+        f"[ШАГ 1 — Инвентаризация]\n{inventory_prompt}\n\n"
+        f"[ШАГ 2 — Ролевой маппинг]\n{extract_prompt}"
+    )
+    dump_profile_extract_log(profile, combined_extract_prompt, inventory_payload, vacancy_context)
+
 
     try:
-        raw_text = (await _chat_completion(extract_prompt, user_payload, temperature=0.1)) or ""
+        inventory_text = (
+            await _chat_completion(inventory_prompt, inventory_payload, temperature=0.1)
+        ) or ""
+        mapping_payload = (
+            f"Вакансия:\n{vacancy_context[:2500]}\n\n"
+            f"Полная инвентаризация кандидата:\n{inventory_text or inventory_payload[:6000]}"
+        )
+        raw_text = (
+            await _chat_completion(extract_prompt, mapping_payload, temperature=0.1)
+        ) or ""
+        combined_raw = (
+            f"[ШАГ 1 — Ответ инвентаризации]\n{inventory_text or '(пусто)'}\n\n"
+            f"[ШАГ 2 — Ответ маппинга]\n{raw_text or '(пусто)'}"
+        )
         json_match = re.search(r"\[.*\]", raw_text, flags=re.S)
         if not json_match:
-            dump_profile_final_log(raw_text, [], vacancy_context)
+            dump_profile_final_log(combined_raw, [], vacancy_context)
             return []
         parsed = json.loads(json_match.group(0))
         extracted = (
-            [str(item).strip() for item in parsed if str(item).strip()][:8]
+            [str(item).strip() for item in parsed if str(item).strip()][:10]
             if isinstance(parsed, list)
             else []
         )
-        dump_profile_final_log(raw_text, extracted, vacancy_context)
+        dump_profile_final_log(combined_raw, extracted, vacancy_context)
         return extracted
 
     except Exception as exc:
