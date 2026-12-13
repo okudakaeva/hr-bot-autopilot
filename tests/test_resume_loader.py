@@ -2,9 +2,9 @@ from pathlib import Path
 from hr_autopilot import resume_loader
 
 
-def test_load_resume_texts_caches_by_file_metadata(tmp_path: Path, monkeypatch) -> None:
+def test_load_resumes_caches_by_file_metadata(tmp_path: Path, monkeypatch) -> None:
     resume_loader._pdf_cache.clear()
-    pdf_a = tmp_path / "python_ai.pdf"
+    pdf_a = tmp_path / "ai_engineer.pdf"
     pdf_a.write_bytes(b"%PDF-1.4 stub")
 
     calls: list[Path] = []
@@ -15,29 +15,46 @@ def test_load_resume_texts_caches_by_file_metadata(tmp_path: Path, monkeypatch) 
 
     monkeypatch.setattr(resume_loader, "_extract_pdf_text", fake_extract)
 
-    first = resume_loader.load_resume_texts(tmp_path)
-    second = resume_loader.load_resume_texts(tmp_path)
+    first = resume_loader.load_resumes(tmp_path)
+    second = resume_loader.load_resumes(tmp_path)
 
     assert len(calls) == 1
     assert first == second
-    assert first == [("python_ai", "Python FastAPI\nLangGraph AI Agents")]
-
-
-def test_select_relevant_resume_picks_best_token_overlap() -> None:
-    resumes = [
-        ("frontend_ts", "TypeScript React Vite Redux CSS HTML"),
-        ("python_ai", "Python FastAPI LangGraph Pydantic RAG LLM"),
+    assert first == [
+        resume_loader.LoadedResume(
+            role_key="ai_engineer",
+            text="Python FastAPI\nLangGraph AI Agents",
+            is_master=False,
+            default_role=False,
+        )
     ]
 
-    picked = resume_loader.select_relevant_resume(
+
+def test_resolve_resume_bundle_uses_default_mask_on_unrelated_vacancy() -> None:
+    resumes = [
+        resume_loader.LoadedResume("master", "Полный опыт 20 лет", is_master=True),
+        resume_loader.LoadedResume(
+            "default",
+            "Желаемая должность\nСистемный аналитик\nНавыки UML BPMN SQL",
+            default_role=True,
+        ),
+        resume_loader.LoadedResume(
+            "ai_engineer",
+            "Желаемая должность\nAI Engineer\nНавыки Python LangGraph RAG LLM",
+        ),
+    ]
+
+    ai_bundle = resume_loader.resolve_resume_bundle(resumes, vacancy_context="Python LangGraph RAG")
+    assert ai_bundle.active_mask_key == "ai_engineer"
+    assert "Полный опыт 20 лет" in ai_bundle.master_text
+
+    copywriter_bundle = resume_loader.resolve_resume_bundle(
         resumes,
-        vacancy_context="Ищем Python AI Engineer со стеком LangGraph и RAG",
-        max_chars=200,
+        vacancy_context="Копирайтер статей для блога про путешествия",
     )
+    assert copywriter_bundle.active_mask_key == "default"
+    assert "Системный аналитик" in copywriter_bundle.active_mask_text
 
-    assert picked.startswith("[Резюме: python_ai]\n")
-    assert "LangGraph" in picked
 
-
-def test_load_resume_texts_returns_empty_for_missing_dir(tmp_path: Path) -> None:
-    assert resume_loader.load_resume_texts(tmp_path / "does_not_exist") == []
+def test_load_resumes_returns_empty_for_missing_dir(tmp_path: Path) -> None:
+    assert resume_loader.load_resumes(tmp_path / "does_not_exist") == []

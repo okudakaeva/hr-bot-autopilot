@@ -36,7 +36,7 @@ from hr_autopilot.portfolio_loader import (
     extract_relevant_doc_sections,
     select_relevant_works,
 )
-from hr_autopilot.resume_loader import load_resume_texts, select_relevant_resume
+from hr_autopilot.resume_loader import load_resumes, resolve_resume_bundle
 
 MIN_REPLY_CHARS = 20
 MIN_REPLY_WORDS = 3
@@ -103,9 +103,7 @@ def _classify_patch(
     intent: QuestionIntent,
     evasion_count: int,
     total_questions: int,
-    tech_quiz_count: int,
     candidate_question_rounds: int,
-    matched_terms: list[str],
     stuffiness_detected: bool,
     session_closed: bool = False,
 ) -> dict:
@@ -113,9 +111,7 @@ def _classify_patch(
         "intent": intent,
         "evasion_count": evasion_count,
         "total_questions": total_questions,
-        "tech_quiz_count": tech_quiz_count,
         "candidate_question_rounds": candidate_question_rounds,
-        "matched_terms": matched_terms,
         "stuffiness_detected": stuffiness_detected,
         "session_closed": session_closed,
     }
@@ -179,34 +175,34 @@ def _transliterate_terms(text: str, rare_prob: float | None = None) -> str:
 def _build_diagnostic_audit(
     total_questions: int,
     evasion_count: int,
-    tech_quiz_count: int,
     stuffiness_detected: bool,
-    matched_terms: list[str] | None = None,
 ) -> str:
     prompts = load_prompts()
     stuffiness_text = prompts.get(
         "stuffiness_diagnosis",
-        "ДУШНИЛА ДЕТЕКТЕД: Зафиксирован избыточный энциклопедический допрос на этапе первичного скрининга.",
+        "ДУШНИЛА ДЕТЕКТЕД: Зафиксирован избыточный допрос на этапе первичного скрининга.",
     )
-    evasion_word = "уклонении" if evasion_count % 10 == 1 and evasion_count % 100 != 11 else "уклонениях"
-    terms = [t for t in (matched_terms or []) if t]
-    terms_suffix = f" (затронутые темы: {', '.join(terms)})" if terms else ""
+    evasion_word = (
+        "уклонении"
+        if evasion_count % 10 == 1 and evasion_count % 100 != 11
+        else "уклонениях"
+    )
 
     if stuffiness_detected:
-        tone = "формально-вежливый энциклопедический допрос с односторонним сбором данных"
+        tone = "формально-вежливый допрос с односторонним сбором данных"
         goal_alignment = (
-            f"низкое (задано {total_questions} вопросов, из них {tech_quiz_count} технических/формальных{terms_suffix} — "
-            "попытка провести экзамен по верхушкам вместо проверки базовых условий на входе)"
+            f"низкое (задано {total_questions} вопросов при пороге {TECH_QUIZ_THRESHOLD} — "
+            "попытка провести экзамен вместо проверки базовых условий на входе)"
         )
     elif evasion_count > 0:
         tone = "уклончиво-шаблонный, без конкретики по условиям"
         goal_alignment = (
-            f"низкое (задано {total_questions} вопросов со стороны бота при {evasion_count} {evasion_word} "
-            f"от встречных вопросов кандидата{terms_suffix})"
+            f"низкое (задано {total_questions} вопросов со стороны бота при "
+            f"{evasion_count} {evasion_word} от встречных вопросов кандидата)"
         )
     else:
         tone = "деловой, но асимметричный по раскрытию условий"
-        goal_alignment = f"частичное (задано {total_questions} вопросов на первичном этапе{terms_suffix})"
+        goal_alignment = f"частичное (задано {total_questions} вопросов на первичном этапе)"
 
     lines = [
         "Сводка первичного скрининга:",
@@ -388,8 +384,8 @@ async def compress_portfolio_facts(
     if not api_key:
         return []
 
-    resume_block = select_relevant_resume(
-        load_resume_texts(),
+    bundle = resolve_resume_bundle(
+        load_resumes(),
         vacancy_context=vacancy_context,
     )
 
@@ -410,22 +406,28 @@ async def compress_portfolio_facts(
         chunks.append(block[:1200])
 
     raw_works = "\n\n".join(chunks)
-    if not raw_works.strip() and not resume_block.strip() and not vacancy_context.strip():
+    if (
+        not raw_works.strip()
+        and not bundle.active_mask_text.strip()
+        and not bundle.master_text.strip()
+        and not vacancy_context.strip()
+    ):
         return []
 
     inventory_prompt = (
         "Шаг 1 (полная инвентаризация без количественного лимита): выпиши все подтверждённые "
-        "технологии, архитектурные паттерны (SOLID, стейт-машины, асинхронный I/O, кэширование, тесты) "
-        "и проекты кандидата (включая TypeScript/Frontend и пет-проекты) для целевой роли "
-        "IT-разработчик / AI Engineer. Не выдумывай факты и сохраняй точные URL каждого репозитория."
+        "технологии, архитектурные паттерны (SOLID, стейт-машины, асинхронный I/O, кэширование, тесты), "
+        "сертификаты и проекты кандидата (включая TypeScript/Frontend и пет-проекты) для целевой роли "
+        "IT-разработчик / AI Engineer. ПДн, имя, контакты, город и срок опыта бери СТРОГО из активного "
+        "резюме-маски; из мастер-резюме добирай только недостающие технические факты и кейсы, полностью "
+        "игнорируя ПДн шапки, раздел Рекомендации, курсы 2036, стихотворные и шуточные вставки и детали "
+        "трудовых споров. Не выдумывай факты и сохраняй точные URL каждого репозитория."
     )
     inventory_payload = (
-        f"Профиль кандидата: стек={', '.join(profile.get('core_stack', []))}; "
-        f"достижения={'; '.join(profile.get('key_achievements', []))}\n\n"
-        f"{resume_block}\n\n"
+        f"Активное резюме-маска ({bundle.active_mask_key}):\n{bundle.active_mask_text}\n\n"
+        f"Мастер-резюме (только добор технических фактов и кейсов):\n{bundle.master_text}\n\n"
         f"Портфолио и документация:\n{raw_works[:7200]}"
     )
-
     extract_prompt = (
         "Шаг 2 (ролевой маппинг под вакансию): на основе полной инвентаризации отбери 8-10 кратких, "
         "точных фактов с оценкой релевантности под вакансию. НЕ выкидывай TypeScript/Frontend-проекты "
@@ -475,26 +477,11 @@ async def compress_portfolio_facts(
     return []
 
 
-def _extract_matched_terms(text: str, profile_cfg: dict) -> list[str]:
-    text_lower = text.lower()
-    found: list[str] = []
-    seen: set[str] = set()
-    for raw_term in [*profile_cfg.get("core_stack", []), *profile_cfg.get("domain_keywords", [])]:
-        clean = re.sub(r"\s*\([^)]*\)", "", str(raw_term)).strip()
-        key = clean.lower()
-        if len(key) >= 2 and key not in seen and re.search(rf"(?<!\w){re.escape(key)}", text_lower):
-            seen.add(key)
-            found.append(clean)
-    return found
-
-
 def classify_node(state: AgentState) -> dict:
     text = state["bot_message"]
     evasion_count = state.get("evasion_count", 0)
     total_questions = state.get("total_questions", 0)
-    tech_quiz_count = state.get("tech_quiz_count", 0)
     cq_rounds = state.get("candidate_question_rounds", 0)
-    matched_terms = list(state.get("matched_terms") or [])
     stuffiness_detected = state.get("stuffiness_detected", False)
     session_closed = state.get("session_closed", False)
 
@@ -502,31 +489,21 @@ def classify_node(state: AgentState) -> dict:
         session_closed = False
         evasion_count = 0
         total_questions = 0
-        tech_quiz_count = 0
         cq_rounds = 0
-        matched_terms = []
         stuffiness_detected = False
     elif session_closed or IGNORE_PATTERN.search(text):
         return _classify_patch(
             QuestionIntent.IGNORE,
             evasion_count,
             total_questions,
-            tech_quiz_count,
             cq_rounds,
-            matched_terms,
             stuffiness_detected,
             session_closed,
         )
 
-    is_real_question = "?" in text and not NON_QUESTION_PROMPT_PATTERN.search(text)
-    new_total = total_questions + (1 if is_real_question else 0)
-    profile_cfg = state.get("profile", {})
-    turn_terms = _extract_matched_terms(text, profile_cfg) if is_real_question else []
-    existing_lower = {t.lower() for t in matched_terms}
-    for term in turn_terms:
-        if term.lower() not in existing_lower:
-            matched_terms.append(term)
-            existing_lower.add(term.lower())
+    real_questions = 0 if NON_QUESTION_PROMPT_PATTERN.search(text) else text.count("?")
+    new_total = total_questions + real_questions
+    is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
 
     if EVASION_PATTERN.search(text):
         new_evasion = evasion_count + 1
@@ -536,10 +513,8 @@ def classify_node(state: AgentState) -> dict:
             QuestionIntent.CLOSING_AUDIT if should_close else QuestionIntent.CANDIDATE_QUESTIONS,
             new_evasion,
             new_total,
-            tech_quiz_count,
             new_cq_rounds,
-            matched_terms,
-            stuffiness_detected,
+            is_stuffiness,
         )
 
     detected_intent: QuestionIntent | None = None
@@ -548,18 +523,9 @@ def classify_node(state: AgentState) -> dict:
             detected_intent = intent
             break
 
-    if detected_intent is None and turn_terms:
-        detected_intent = QuestionIntent.TECH_STACK
-
     if detected_intent is None:
         detected_intent = QuestionIntent.UNKNOWN
 
-    if is_real_question and detected_intent in (QuestionIntent.TECH_STACK, QuestionIntent.FORMAL_CHECK):
-        new_tech_quiz = tech_quiz_count + 1
-    else:
-        new_tech_quiz = tech_quiz_count
-
-    is_stuffiness = stuffiness_detected or (new_tech_quiz >= TECH_QUIZ_THRESHOLD)
     if detected_intent == QuestionIntent.CANDIDATE_QUESTIONS:
         new_cq_rounds = cq_rounds + 1
         if is_stuffiness:
@@ -567,9 +533,7 @@ def classify_node(state: AgentState) -> dict:
                 QuestionIntent.TECH_QUIZ_OVERLOAD,
                 evasion_count,
                 new_total,
-                new_tech_quiz,
                 new_cq_rounds,
-                matched_terms,
                 True,
             )
         if new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS:
@@ -577,9 +541,7 @@ def classify_node(state: AgentState) -> dict:
                 QuestionIntent.CLOSING_AUDIT,
                 evasion_count,
                 new_total,
-                new_tech_quiz,
                 new_cq_rounds,
-                matched_terms,
                 is_stuffiness,
             )
         cq_rounds = new_cq_rounds
@@ -588,9 +550,7 @@ def classify_node(state: AgentState) -> dict:
         detected_intent,
         evasion_count,
         new_total,
-        new_tech_quiz,
         cq_rounds,
-        matched_terms,
         is_stuffiness,
     )
 
@@ -603,16 +563,13 @@ def retrieve_node(state: AgentState) -> dict:
 
     evasion_count = state.get("evasion_count", 0)
     total_questions = state.get("total_questions", 1)
-    tech_quiz_count = state.get("tech_quiz_count", 0)
     stuffiness_detected = state.get("stuffiness_detected", False)
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD):
         audit_text = _build_diagnostic_audit(
             total_questions=total_questions,
             evasion_count=evasion_count,
-            tech_quiz_count=tech_quiz_count,
             stuffiness_detected=stuffiness_detected or intent == QuestionIntent.TECH_QUIZ_OVERLOAD,
-            matched_terms=state.get("matched_terms", [])
         )
         return {"context_facts": [audit_text]}
 
@@ -660,26 +617,19 @@ def retrieve_node(state: AgentState) -> dict:
         "Если спрашивают про узкий инструмент, которого нет в списке, честно обозначь это и переведи фокус на смежный архитектурный опыт."
     )
 
-    achievements = profile.get("key_achievements", [])
-    core_stack = profile.get("core_stack", [])
-
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile.get("work_format", "")],
         QuestionIntent.SALARY: [profile.get("salary_expectation_net", ""), profile.get("work_format", "")],
-        QuestionIntent.MOTIVATION: [*achievements[:2], *work_facts[:2]],
+        QuestionIntent.MOTIVATION: [*work_facts[:2]],
         QuestionIntent.FORMAL_CHECK: [profile.get("education", ""), *work_facts[:1]],
         QuestionIntent.TECH_STACK: [
             tech_grounding_hint,
-            f"Опыт: {profile.get('experience_years', '')}+ лет",
-            f"Стек: {', '.join(core_stack[:15])}",
-            *achievements[:3],
             *work_facts,
         ],
         QuestionIntent.CANDIDATE_QUESTIONS: probe_facts,
         QuestionIntent.UNKNOWN: [
             tech_grounding_hint,
             profile.get("work_format", ""),
-            *achievements[:2],
             *work_facts[:2],
         ],
     }
@@ -744,9 +694,7 @@ async def draft_node(state: AgentState) -> dict:
     audit_summary = _build_diagnostic_audit(
         total_questions=state.get("total_questions", 1),
         evasion_count=state.get("evasion_count", 0),
-        tech_quiz_count=state.get("tech_quiz_count", 0),
         stuffiness_detected=state.get("stuffiness_detected", False),
-        matched_terms=state.get("matched_terms", [])
     )
 
     template = prompts["fallbacks"].get(intent.value, prompts["fallbacks"]["unknown"])
@@ -839,9 +787,7 @@ def commit_turn_node(state: AgentState) -> dict:
             _build_diagnostic_audit(
                 total_questions=state.get("total_questions", 1),
                 evasion_count=state.get("evasion_count", 0),
-                tech_quiz_count=state.get("tech_quiz_count", 0),
                 stuffiness_detected=state.get("stuffiness_detected", False),
-                matched_terms=state.get("matched_terms", []),
             )
         )
     else:

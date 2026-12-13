@@ -252,8 +252,7 @@ async def test_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_pat
 
     outgoing = [text for is_out, text in transcript if is_out]
     assert len(outgoing) == 6
-    last_out_lower = outgoing[-1].lower()
-    assert "python" in last_out_lower or "пайтон" in last_out_lower
+    assert "Всего вопросов от HR-бота: 1." in outgoing[-1]
     assert "Сводка первичного скрининга:" in outgoing[-1]
     assert "Вопросов больше нет" not in outgoing[-1]
 

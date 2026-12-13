@@ -176,8 +176,7 @@ async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore
         await _process_update(DummyClient(), "fake-token", update)
 
     assert len(sent_texts) == 6
-    last_out_lower = sent_texts[-1].lower()
-    assert "python" in last_out_lower or "пайтон" in last_out_lower
+    assert "Всего вопросов от HR-бота: 1." in sent_texts[-1]
     assert "Сводка первичного скрининга:" in sent_texts[-1]
     assert "Вопросов больше нет" not in sent_texts[-1]
 

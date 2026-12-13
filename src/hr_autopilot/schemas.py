@@ -57,9 +57,7 @@ class AgentState(TypedDict, total=False):
     dialog_history: list[str]
     evasion_count: int
     total_questions: int
-    tech_quiz_count: int
     candidate_question_rounds: int
-    matched_terms: list[str]
     stuffiness_detected: bool
     session_closed: bool
     intent: QuestionIntent

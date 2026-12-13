@@ -128,11 +128,19 @@ PREPOSITIONAL_TRIGGERS = re.compile(
     re.IGNORECASE
 )
 
+COURTESY_QUESTION_PATTERNS: tuple[str, ...] = (
+    r"удобно\s+прямо\s+сейчас",
+    r"готовы\s+продолжить",
+    r"остались\s+ли\s+у\s+вас\s+(какие-либо|другие)\s+вопросы",
+    r"вопросы\s+ко\s+мне",
+    r"есть\s+ли\s+вопросы",
+)
+
 NON_QUESTION_PROMPT_PATTERN = re.compile(
-    r"(будет\s+удобно\s+прямо\s+сейчас|готовы\s+продолжить|"
-    r"остались\s+ли\s+у\s+вас|вопросы\s+ко\s+мне|есть\s+ли\s+вопросы)",
+    "|".join(COURTESY_QUESTION_PATTERNS),
     re.IGNORECASE,
 )
+
 
 @lru_cache(maxsize=4)
 def _read_slang_json(resolved_path: Path) -> tuple[
