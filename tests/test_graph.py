@@ -1,7 +1,8 @@
 import uuid
 import pytest
+import asyncio
 import hr_autopilot.graph as graph_mod
-from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text
+from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text, _build_diagnostic_audit
 from hr_autopilot.schemas import QuestionIntent
 import hr_autopilot.dictionary as dict_mod
 
@@ -186,7 +187,8 @@ def test_llm_client_is_reused_for_same_credentials():
         ("Что привлекло в нашей компании и какова мотивация перехода?", QuestionIntent.MOTIVATION),
         ("Как вы относитесь к работе в структуре крупного бизнеса с нефинансовыми задачами?", QuestionIntent.MOTIVATION),
         ("Есть ли у вас коммерческий опыт с PostgreSQL и Docker?", QuestionIntent.TECH_STACK),
-        ("Работали ли вы руками с актуальными моделями — GPT-family, LLaMA/Mistral, Kandinsky?", QuestionIntent.UNKNOWN),
+        ("Работали ли вы руками с актуальными моделями — GPT-family, LLaMA/Mistral, Kandinsky?", QuestionIntent.TECH_STACK),
+        ("Расскажите немного о себе и своих увлечениях вне работы.", QuestionIntent.UNKNOWN),
         ("Остались ли у вас вопросы по зарплате и графику работы?", QuestionIntent.CANDIDATE_QUESTIONS),
         ("Можем уделить пару минут, удобно ли сейчас пообщаться?", QuestionIntent.GREETING),
     ],
@@ -507,3 +509,54 @@ async def test_guardrails_rejects_duplicate_reply_and_retries(monkeypatch):
     assert calls[-1]["is_retry"] is True
     assert "повторяет" in calls[-1]["feedback"].lower()
     assert r2["passed_guardrails"] is True
+
+
+def test_diagnostic_audit_pluralizes_questions():
+    audit_1 = _build_diagnostic_audit(total_questions=1, evasion_count=1, stuffiness_detected=False)
+    assert "1 вопрос " in audit_1
+    assert "1 вопросов" not in audit_1
+
+    audit_2 = _build_diagnostic_audit(total_questions=2, evasion_count=0, stuffiness_detected=False)
+    assert "2 вопроса " in audit_2
+
+    audit_8 = _build_diagnostic_audit(total_questions=8, evasion_count=0, stuffiness_detected=True)
+    assert "8 вопросов " in audit_8
+
+@pytest.mark.asyncio
+async def test_classify_subtracts_courtesy_question_instead_of_zeroing():
+    graph = build_screening_graph()
+    res = await _run(
+        "Какие метрики качества вы применяли в проектах? Готовы продолжить?",
+        graph=graph,
+        thread_id="courtesy-subtract-thread",
+    )
+    assert res["intent"] == QuestionIntent.TECH_STACK
+    assert res["total_questions"] == 1
+
+@pytest.mark.asyncio
+async def test_compress_portfolio_facts_deduplicates_concurrent_calls(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setattr(graph_mod, "_LAST_EXTRACTED_VACANCY", "")
+    monkeypatch.setattr(graph_mod, "_LAST_EXTRACTED_FACTS", [])
+
+    llm_calls = 0
+
+    async def slow_completion(system_prompt: str, user_prompt: str, temperature: float) -> str:
+        nonlocal llm_calls
+        llm_calls += 1
+        await asyncio.sleep(0.02)
+        if "Шаг 1" in system_prompt:
+            return "Инвентаризация"
+        return '["Факт 1", "Факт 2"]'
+
+    monkeypatch.setattr(graph_mod, "_chat_completion", slow_completion)
+    monkeypatch.setattr(graph_mod, "load_resumes", lambda: [])
+
+    profile = load_profile()
+    r1, r2 = await asyncio.gather(
+        graph_mod.compress_portfolio_facts(profile, [], vacancy_context="AI Engineer Concurrent"),
+        graph_mod.compress_portfolio_facts(profile, [], vacancy_context="AI Engineer Concurrent"),
+    )
+    assert r1 == ["Факт 1", "Факт 2"]
+    assert r2 == ["Факт 1", "Факт 2"]
+    assert llm_calls == 2
