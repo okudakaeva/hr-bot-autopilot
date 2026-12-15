@@ -30,7 +30,8 @@ def test_load_resumes_caches_by_file_metadata(tmp_path: Path, monkeypatch) -> No
     ]
 
 
-def test_resolve_resume_bundle_uses_default_mask_on_unrelated_vacancy() -> None:
+def test_resolve_resume_bundle_uses_default_mask_on_unrelated_vacancy(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(resume_loader, "DEFAULT_RESUMES_DIR", tmp_path)
     resumes = [
         resume_loader.LoadedResume("master", "Полный опыт 20 лет", is_master=True),
         resume_loader.LoadedResume(
@@ -54,6 +55,22 @@ def test_resolve_resume_bundle_uses_default_mask_on_unrelated_vacancy() -> None:
     )
     assert copywriter_bundle.active_mask_key == "default"
     assert "Системный аналитик" in copywriter_bundle.active_mask_text
+
+
+def test_resolve_resume_bundle_prepends_master_notes(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(resume_loader, "DEFAULT_RESUMES_DIR", tmp_path)
+    (tmp_path / "master_notes.md").write_text(
+        "Git и GitFlow.\n\n11-й инженерный разряд по ЕТКС.",
+        encoding="utf-8",
+    )
+    resumes = [
+        resume_loader.LoadedResume("master", "Архивное резюме", is_master=True),
+        resume_loader.LoadedResume("default", "Желаемая должность\nPython Developer", default_role=True),
+    ]
+
+    bundle = resume_loader.resolve_resume_bundle(resumes, vacancy_context="Python")
+    assert bundle.master_text.startswith("Git и GitFlow.\n11-й инженерный разряд по ЕТКС.")
+    assert "Архивное резюме" in bundle.master_text
 
 
 def test_load_resumes_returns_empty_for_missing_dir(tmp_path: Path) -> None:

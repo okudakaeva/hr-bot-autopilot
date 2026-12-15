@@ -44,6 +44,11 @@ def _read_cached_pdf(pdf_path: Path) -> str:
         _pdf_cache[cache_key] = text
     return text
 
+def load_master_notes(resumes_dir: Path | None = None) -> str:
+    notes_path = (resumes_dir or DEFAULT_RESUMES_DIR) / "master_notes.md"
+    if not notes_path.exists():
+        return ""
+    return _normalize_resume_text(notes_path.read_text(encoding="utf-8"))
 
 def load_resumes(resumes_dir: Path | None = None) -> list[LoadedResume]:
     target_dir = resumes_dir or DEFAULT_RESUMES_DIR
@@ -104,7 +109,11 @@ def resolve_resume_bundle(
 ) -> ResolvedResumeBundle:
     master = next((r for r in resumes if r.is_master), None)
     masks = [r for r in resumes if not r.is_master]
-    master_text = master.text[:max_master_chars] if master else ""
+    notes_text = load_master_notes()
+    combined_master = "\n\n".join(
+        part for part in (notes_text, master.text if master else "") if part
+    )
+    master_text = combined_master[:max_master_chars]
 
     if not masks:
         return ResolvedResumeBundle(
