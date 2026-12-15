@@ -148,6 +148,10 @@ PREPOSITIONAL_TRIGGERS = re.compile(
     re.IGNORECASE
 )
 
+INTERNAL_IDENTIFIER_PATTERN = re.compile(
+    r"\b(?:TECH_QUIZ_OVERLOAD|CLOSING_AUDIT|CANDIDATE_QUESTIONS|FORMAL_CHECK|TECH_STACK|"
+    r"GREETING|SALARY|MOTIVATION|UNKNOWN|IGNORE|[A-Z]{2,}(?:_[A-Z0-9]{2,})+)\b"
+)
 
 @lru_cache(maxsize=4)
 def _read_slang_json(resolved_path: Path) -> tuple[

@@ -143,6 +143,8 @@ async def test_graph_passes_vacancy_context_and_history_to_llm(monkeypatch):
     ):
         captured["vacancy_context"] = vacancy_context
         captured["dialog_history"] = list(dialog_history or [])
+        if not dialog_history:
+            return "Здравствуйте! Да, удобно пообщаться по вакансии."
         return "Готова обсудить стек под задачи Agentic Platform."
 
     monkeypatch.setattr(graph_mod, "_generate_with_llm", spy_llm)
@@ -463,3 +465,45 @@ async def test_open_turn_strips_early_farewell_and_audit_uses_only_matched_terms
     assert "docker" not in audit_lower and "докер" not in audit_lower
 
 
+def test_humanize_text_strips_internal_identifiers():
+    raw = "Переходим в режим TECH_QUIZ_OVERLOAD и формируем CLOSING_AUDIT для API и SQL."
+    cleaned = _humanize_text(raw)
+    assert "TECH_QUIZ_OVERLOAD" not in cleaned
+    assert "CLOSING_AUDIT" not in cleaned
+    assert "апи" in cleaned
+    assert "SQL" in cleaned
+
+
+@pytest.mark.asyncio
+async def test_guardrails_rejects_duplicate_reply_and_retries(monkeypatch):
+    monkeypatch.setenv("HUMANIZE_SLANG_RARE_PROB", "0.0")
+    calls: list[dict] = []
+
+    async def fake_llm(
+        bot_message,
+        facts,
+        system_prompt,
+        is_retry,
+        vacancy_context="",
+        guardrail_feedback="",
+        dialog_history=None,
+    ):
+        calls.append({"is_retry": is_retry, "feedback": guardrail_feedback})
+        if len(calls) == 1:
+            return "Использую модульную архитектуру и контракты Pydantic v2."
+        if len(calls) == 2:
+            return "Использую модульную архитектуру и контракты Pydantic v2."
+        return "В проектах применяю детерминированные графы LangGraph и строгую валидацию схем."
+
+    monkeypatch.setattr(graph_mod, "_generate_with_llm", fake_llm)
+    graph = build_screening_graph()
+    tid = "duplicate-reply-thread"
+
+    r1 = await _run("Расскажите про ваш стек на Python?", graph=graph, thread_id=tid)
+    assert r1["passed_guardrails"] is True
+
+    r2 = await _run("А как вы строите архитектуру сервисов?", graph=graph, thread_id=tid)
+    assert len(calls) == 3
+    assert calls[-1]["is_retry"] is True
+    assert "повторяет" in calls[-1]["feedback"].lower()
+    assert r2["passed_guardrails"] is True

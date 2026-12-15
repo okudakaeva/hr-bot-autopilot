@@ -24,6 +24,7 @@ from hr_autopilot.dictionary import (
     PREPOSITIONAL_TRIGGERS,
     NEW_VACANCY_PATTERN,
     NON_QUESTION_PROMPT_PATTERN,
+    INTERNAL_IDENTIFIER_PATTERN,
     load_slang_dictionary,
 )
 from hr_autopilot.schemas import (
@@ -261,9 +262,11 @@ async def _generate_with_llm(
     if dialog_history:
         recent = "\n".join(dialog_history[-6:])
         history_block = (
-            f"История предыдущих реплик в этом чате (не повторяй дословно уже озвученные аргументы и проекты):\n"
+            "История предыдущих реплик в этом чате (запрещено повторять дословно уже озвученные аргументы, "
+            "проекты и зачины фраз вроде «Прямого опыта ... у меня нет»):\n"
             f"{recent}\n\n"
         )
+
 
     user_prompt = (
         f"{vac_block}"
@@ -627,10 +630,15 @@ def retrieve_node(state: AgentState) -> dict:
     tech_grounding_hint = (
         "Отвечай уверенно, опираясь на подтверждённый стек и архитектурные паттерны из профиля "
         "(детерминированные графы состояний, контракты данных, изоляция модулей, CI/CD). "
-        "Если спрашивают про инструмент вне списка, не оправдывайся и не пиши штампы вроде "
-        "«не буду приписывать себе чужой опыт/инструмент/процесс» — одной короткой фразой отметь "
-        "отсутствие прямого опыта и сразу переведи фокус на релевантный архитектурный кейс."
+        "Строго разделяй слои стека: не склеивай TypeScript/Frontend-проекты (breathe-rhythm, "
+        "existential-soul-engine, text-annotations) с бэкендом или инфраструктурой, не выдавай "
+        "фронтенд-модули или JSON-конфиги за замену Docker, Kubernetes, SQL, брокеров сообщений "
+        "и механизмов обучения/токенизации моделей. Если спрашивают про инструмент вне профильного "
+        "фокуса (например, DevOps/BigData), не оправдывайся и не начинай реплику с шаблонов вроде "
+        "«Прямого опыта ... у меня нет» — коротко обозначь границы своей роли разработчика и сразу "
+        "переведи разговор на релевантный архитектурный кейс."
     )
+
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile.get("work_format", "")],
@@ -665,6 +673,7 @@ def _humanize_text(text: str) -> str:
         text = text.replace(src, dst)
 
     text = re.sub(r"(\*\*|__|`)", "", text)
+    text = INTERNAL_IDENTIFIER_PATTERN.sub("", text)
     text = KEYBOARD_WHITELIST.sub("", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -782,6 +791,18 @@ def guardrails_node(state: AgentState) -> dict:
                         f"Используй строго ссылки из профиля: {', '.join(sorted(allowed_urls))}"
                     ),
                 }
+
+    history = state.get("dialog_history", [])
+    last_candidate_turns = [h for h in history if h.startswith("Кандидат:")]
+
+    if last_candidate_turns:
+        prev_body = last_candidate_turns[-1].partition(":")[2].strip()
+        if prev_body and re.sub(r"\s+", " ", prev_body).lower() == re.sub(r"\s+", " ", reply).lower():
+            return {
+                "passed_guardrails": False,
+                "guardrail_feedback": "Ответ дословно повторяет твою предыдущую реплику. Переформулируй другими словами и с опорой на другой факт.",
+            }
+
 
     return {"passed_guardrails": True, "guardrail_feedback": ""}
 
