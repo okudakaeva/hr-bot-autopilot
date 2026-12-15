@@ -14,6 +14,7 @@ from hr_autopilot.graph import (
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.portfolio_loader import fetch_portfolio_works
 from hr_autopilot.schemas import QuestionIntent
+import hr_autopilot.dictionary as dict_mod
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
 
 MIN_CPS = 5.5
@@ -161,7 +162,6 @@ class ScreeningSessionManager:
             for key in [k for k in self.graph.checkpointer.writes if k and k[0] == thread_id]:
                 self.graph.checkpointer.writes.pop(key, None)
 
-
     async def process_bot_message(
         self,
         bot_message: str,
@@ -213,7 +213,11 @@ class ScreeningSessionManager:
     def invalidate_portfolio_cache(self) -> None:
         self._portfolio_cache.clear()
         self._facts_cache.clear()
-        
+        self._vacancy_cache.clear()
+        graph_mod._read_json_cached.cache_clear()
+        dict_mod._read_slang_json.cache_clear()
+        dict_mod._read_tech_pattern.cache_clear()
+
     async def get_compressed_facts(
         self,
         chat_id: int | None,

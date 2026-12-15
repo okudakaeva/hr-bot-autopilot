@@ -2,6 +2,7 @@ import asyncio
 import os
 import httpx
 from dotenv import load_dotenv
+from datetime import datetime
 from hr_autopilot.dialog_service import (
     ScreeningSessionManager,
     estimate_human_delays,
@@ -9,7 +10,6 @@ from hr_autopilot.dialog_service import (
     enable_console_log,
 )
 from hr_autopilot.schemas import QuestionIntent
-from datetime import datetime
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
 
 

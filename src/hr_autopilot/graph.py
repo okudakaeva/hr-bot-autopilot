@@ -27,6 +27,7 @@ from hr_autopilot.dictionary import (
     NON_QUESTION_PROMPT_PATTERN,
     INTERNAL_IDENTIFIER_PATTERN,
     load_slang_dictionary,
+    load_tech_stack_pattern,
 )
 from hr_autopilot.schemas import (
     AgentState, 
@@ -62,7 +63,6 @@ _LAST_EXTRACTED_VACANCY: str = ""
 _LAST_EXTRACTED_FACTS: list[str] = []
 
 load_dotenv()
-
 
 async def _chat_completion(
     system_prompt: str,
@@ -176,6 +176,7 @@ def _transliterate_terms(text: str, rare_prob: float | None = None) -> str:
 
     return masked
 
+
 def _pluralize_ru(count: int, forms: tuple[str, str, str]) -> str:
     n = abs(count) % 100
     if 11 <= n <= 19:
@@ -187,21 +188,17 @@ def _pluralize_ru(count: int, forms: tuple[str, str, str]) -> str:
         return forms[1]
     return forms[2]
 
+
 def _build_diagnostic_audit(
     total_questions: int,
     evasion_count: int,
     stuffiness_detected: bool,
 ) -> str:
-    prompts = load_prompts()
-    stuffiness_text = prompts.get(
+    stuffiness_text = _get_prompt_text(
         "stuffiness_diagnosis",
         "ДУШНИЛА ДЕТЕКТЕД: Зафиксирован избыточный допрос на этапе первичного скрининга.",
     )
-    evasion_word = (
-        "уклонении"
-        if evasion_count % 10 == 1 and evasion_count % 100 != 11
-        else "уклонениях"
-    )
+    evasion_word = _pluralize_ru(evasion_count, ("уклонении", "уклонениях", "уклонениях"))
     question_word = _pluralize_ru(total_questions, ("вопрос", "вопроса", "вопросов"))
 
     if stuffiness_detected:
@@ -220,13 +217,19 @@ def _build_diagnostic_audit(
         tone = "деловой, но асимметричный по раскрытию условий"
         goal_alignment = f"частичное (задано {total_questions} {question_word} на первичном этапе)"
 
+    conclusion_text = _get_prompt_text(
+        "audit_conclusion",
+        (
+            "Вывод: налицо односторонняя асимметрия — от кандидата требуют раскрыть опыт на входе, "
+            "но достоверные сведения об условиях, процессах и нагрузке не предоставлены."
+        ),
+    )
     lines = [
         "Сводка первичного скрининга:",
         f"- Всего вопросов от HR-бота: {total_questions}.",
         f"- Тон диалога: {tone}.",
         f"- Соответствие целям первичного отбора: {goal_alignment}.",
-        "- Вывод (Чёрный ящик): налицо односторонняя асимметрия — от кандидата требуют раскрыть стек и опыт на входе, "
-        "но достоверные сведения об условиях, процессах и нагрузке не предоставлены. При отсутствии прозрачных условий приоритетом, судя по всему, остаётся послушание и отсиживание часов в офисе, а не квалификация удаленного инженера.",
+        conclusion_text,
     ]
     if stuffiness_detected:
         lines.append(f"- {stuffiness_text}")
@@ -242,6 +245,13 @@ def _read_json_cached(resolved_path: Path) -> dict:
 def load_prompts(path: Path | None = None) -> dict:
     target = path or (PROMPTS_PATH if PROMPTS_PATH.exists() else EXAMPLE_PROMPTS_PATH)
     return _read_json_cached(target.resolve())
+
+
+def _get_prompt_text(key: str, default: str = "", prompts: dict | None = None) -> str:
+    data = prompts if prompts is not None else load_prompts()
+    fallbacks = data.get("fallbacks", {})
+    val = fallbacks.get(key) or data.get(key) or default
+    return str(val).strip()
 
 
 def load_profile(path: Path | None = None) -> dict:
@@ -283,14 +293,21 @@ async def _generate_with_llm(
         )
 
 
+    link_hint = _get_prompt_text(
+        "link_usage_hint",
+        (
+            "Вставляй ссылку на релевантную работу или кейс из портфолио только когда она прямо подтверждает "
+            "ответ по существу (не чаще чем через ход, и не на короткие отбивки); "
+            "если эта работа уже упоминалась в последних ответах, выбери другой кейс из списка фактов."
+        ),
+    ).strip()
+
     user_prompt = (
         f"{vac_block}"
         f"{history_block}"
         f"Вопрос HR-бота: {bot_message}\n"
         f"Подтверждённые факты кандидата: {json.dumps(facts, ensure_ascii=False)}\n"
-        "Вставляй ссылку на репозиторий только когда она прямо подтверждает ответ по существу "
-        "(не чаще чем через ход, и не на короткие отбивки вроде «Готовы продолжить?»); "
-        "если репозиторий уже упоминался в последних ответах, выбери другой проект из списка фактов."
+        f"{link_hint}"
         f"Сформулируй ответ кандидата.{retry_hint}"
     )
 
@@ -441,30 +458,31 @@ async def compress_portfolio_facts(
         ):
             return []
 
-        inventory_prompt = (
-            "Шаг 1 (полная инвентаризация без количественного лимита): выпиши все подтверждённые "
-            "технологии, архитектурные паттерны (SOLID, стейт-машины, асинхронный I/O, кэширование, тесты), "
-            "сертификаты и проекты кандидата (включая TypeScript/Frontend и пет-проекты) для целевой роли "
-            "IT-разработчик / AI Engineer. ПДн, имя, контакты, город и срок опыта бери СТРОГО из активного "
-            "резюме-маски; из мастер-резюме добирай только недостающие технические факты и кейсы, полностью "
-            "игнорируя ПДн шапки, раздел Рекомендации, курсы 2036, стихотворные и шуточные вставки и детали "
-            "трудовых споров. Не выдумывай факты и сохраняй точные URL каждого репозитория."
+        inventory_prompt = _get_prompt_text(
+            "inventory_prompt",
+            (
+                "Шаг 1 (полная инвентаризация без количественного лимита): выпиши все подтверждённые "
+                "навыки, методологии, сертификаты и проекты/кейсы кандидата из предоставленных материалов. "
+                "ПДн, имя, контакты, город и срок опыта бери СТРОГО из активного резюме-маски; из мастер-резюме "
+                "добирай только недостающие профессиональные факты и кейсы, игнорируя ПДн шапки, личные вставки "
+                "и детали трудовых споров. Не выдумывай факты и сохраняй точные URL каждой работы."
+            ),
         )
         inventory_payload = (
             f"Активное резюме-маска ({bundle.active_mask_key}):\n{bundle.active_mask_text}\n\n"
             f"Мастер-резюме (только добор технических фактов и кейсов):\n{bundle.master_text}\n\n"
             f"Портфолио и документация:\n{raw_works[:7200]}"
         )
-        extract_prompt = (
-            "Шаг 2 (ролевой маппинг под вакансию): на основе полной инвентаризации отбери 8-10 кратких, "
-            "точных фактов с оценкой релевантности под вакансию. В КАЖДОМ факте, где упоминается любой "
-            "репозиторий (включая hr-bot-autopilot), обязательно указывай его полный URL https://github.com... . "
-            "НЕ выкидывай TypeScript/Frontend-проекты (включая breathe-rhythm и existential-soul-engine): "
-            "транслируй их архитектурную ценность (SOLID, стейт-машины, асинхронный I/O) строго под их "
-            "собственными URL, не подменяя логин автора. "
-            "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
+        extract_prompt = _get_prompt_text(
+            "extract_prompt",
+            (
+                "Шаг 2 (ролевой маппинг под вакансию): на основе полной инвентаризации отбери 8-10 кратких, "
+                "точных фактов с оценкой релевантности под вакансию. В КАЖДОМ факте, где упоминается любой "
+                "проект или кейс из портфолио, обязательно указывай его полный URL. Не выкидывай смежные кейсы, "
+                "если их методология полезна для роли, и не подменяй авторство. "
+                "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
+            ),
         )
-
 
         combined_extract_prompt = (
             f"[ШАГ 1 — Инвентаризация]\n{inventory_prompt}\n\n"
@@ -553,7 +571,8 @@ def classify_node(state: AgentState) -> dict:
 
     detected_intent: QuestionIntent | None = None
     for intent, pattern in INTENT_PATTERNS:
-        if pattern.search(text):
+        active_pattern = load_tech_stack_pattern() if intent == QuestionIntent.TECH_STACK else pattern
+        if active_pattern.search(text):
             detected_intent = intent
             break
 
@@ -653,29 +672,25 @@ def retrieve_node(state: AgentState) -> dict:
             "Зафиксируй отсутствие конкретики и мягко переуточни критичные условия.",
         )
 
-    tech_grounding_hint = (
-        "Отвечай уверенно, опираясь на подтверждённый стек и архитектурные паттерны из профиля "
-        "(детерминированные графы состояний, контракты данных, изоляция модулей, CI/CD). "
-        "Строго разделяй слои стека: не склеивай TypeScript/Frontend-проекты (breathe-rhythm, "
-        "existential-soul-engine, text-annotations) с бэкендом или инфраструктурой, не выдавай "
-        "фронтенд-модули или JSON-конфиги за замену Docker, Kubernetes, SQL, брокеров сообщений "
-        "и механизмов обучения/токенизации моделей. Если спрашивают про инструмент вне профильного "
-        "фокуса (например, DevOps/BigData), не оправдывайся и не начинай реплику с шаблонов вроде "
-        "«Прямого опыта ... у меня нет» — коротко обозначь границы своей роли разработчика и сразу "
-        "переведи разговор на релевантный архитектурный кейс."
+    tech_grounding_hint = _get_prompt_text(
+        "tech_grounding_hint",
+        (
+            "Отвечай уверенно, опираясь на подтверждённый опыт, инструменты и кейсы из профиля. "
+            "Строго разделяй смежные области ответственности и не выдавай опыт в одной специализации "
+            "за владение другой. Если спрашивают про инструмент или задачу вне профильного фокуса, "
+            "не оправдывайся и не начинай реплику с шаблонных отговорок — коротко обозначь границы своей "
+            "роли и сразу переведи разговор на релевантный кейс."
+        ),
     )
 
+    motivation_pitch = _get_prompt_text("motivation_pitch").strip()
     vac_lower = state.get("vacancy_context", "").lower()
     is_ai_context = bool(re.search(r"\b(ai|llm|ml|agent|agents|rag|langgraph|genai)\b", vac_lower))
     motivation_facts = [*work_facts[:2]]
 
-    if is_ai_context:
-        motivation_facts.insert(
-            0,
-            "Можно подать интерес через практический кейс: возможность протестировать "
-            "собственного продающего опыт кандидата Python-агента на LangGraph и Pydantic v2 "
-            "(детерминированный граф состояний с циклической оркестрацией и персистентной памятью диалога).",
-        )
+    if is_ai_context and motivation_pitch:
+        motivation_facts.insert(0, motivation_pitch)
+
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [profile.get("work_format", "")],
@@ -718,13 +733,12 @@ async def draft_node(state: AgentState) -> dict:
     if intent == QuestionIntent.IGNORE:
         return {"draft_reply": "", "audit_reply": "", "revision_count": 0}
 
-    prompts = load_prompts()
     profile = state["profile"]
     facts = state["context_facts"]
     rev = state.get("revision_count", 0)
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD) and facts:
-        closing_line = prompts.get(
+        closing_line = _get_prompt_text(
             "epilogue",
             "Понятно, достоверных сведений по ключевым условиям работы на этом этапе нет. Вопросов больше нет, всего доброго.",
         )
@@ -739,7 +753,7 @@ async def draft_node(state: AgentState) -> dict:
         llm_reply = await _generate_with_llm(
             state["bot_message"],
             facts,
-            system_prompt=prompts["system_prompt"],
+            system_prompt= _get_prompt_text("system_prompt"),
             is_retry=rev > 0,
             vacancy_context=state.get("vacancy_context", ""),
             guardrail_feedback=state.get("guardrail_feedback", ""),
@@ -758,7 +772,8 @@ async def draft_node(state: AgentState) -> dict:
         stuffiness_detected=state.get("stuffiness_detected", False),
     )
 
-    template = prompts["fallbacks"].get(intent.value, prompts["fallbacks"]["unknown"])
+    unknown = _get_prompt_text("unknown")
+    template = _get_prompt_text(intent.value, unknown)
     reply = template.format(
         work_format=profile.get("work_format", ""),
         salary_expectation_net=profile.get("salary_expectation_net", ""),

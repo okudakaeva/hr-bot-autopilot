@@ -56,6 +56,17 @@ CANDIDATE_QUESTION_PATTERNS: tuple[str, ...] = (
     r"есть\s+ли\s+вопросы",
 )
 
+DEFAULT_TECH_STACK_KEYWORDS: tuple[str, ...] = (
+    r"опыт",
+    r"стек",
+    r"навык",
+    r"коммерческ",
+    r"портфолио",
+    r"кейс",
+    r"проект",
+    r"продукт",
+)
+
 INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
     (QuestionIntent.MOTIVATION, re.compile("|".join(MOTIVATION_PATTERNS), re.IGNORECASE)),
     (
@@ -86,9 +97,7 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
     (
         QuestionIntent.TECH_STACK,
         re.compile(
-            r"(опыт|стек|навык|архитектур|коммерческ|разработ|проектирован|"
-            r"инструмент|фреймворк|баз(?:а|ы|е|у|ой|ою|ах|ами|ам)?\s+данных|продакшн|prod|портфолио|кейс|проект|продукт|"
-            r"владеет|метрик|модел|обучен|алгоритм|классификац|эмбеддинг|токенизац|бустинг)",
+            r"(опыт|стек|навык|коммерческ|портфолио|кейс|проект|продукт)",
             re.IGNORECASE,
         ),
     ),
@@ -180,3 +189,17 @@ def load_slang_dictionary(path: Path | None = None) -> tuple[
 ]:
     target = path or (SLANG_DICT_PATH if SLANG_DICT_PATH.exists() else EXAMPLE_SLANG_DICT_PATH)
     return _read_slang_json(target.resolve())
+
+
+@lru_cache(maxsize=4)
+def _read_tech_pattern(resolved_path: Path) -> re.Pattern[str]:
+    with resolved_path.open("r", encoding="utf-8") as f:
+        raw = json.load(f)
+    keywords = [str(k).strip() for k in raw.get("tech_stack_keywords", []) if str(k).strip()]
+    if not keywords:
+        keywords = list(DEFAULT_TECH_STACK_KEYWORDS)
+    return re.compile("|".join(keywords), re.IGNORECASE)
+
+def load_tech_stack_pattern(path: Path | None = None) -> re.Pattern[str]:
+    target = path or (SLANG_DICT_PATH if SLANG_DICT_PATH.exists() else EXAMPLE_SLANG_DICT_PATH)
+    return _read_tech_pattern(target.resolve())

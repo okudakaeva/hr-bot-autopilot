@@ -309,7 +309,7 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
     assert "Сводка первичного скрининга:" in final_res["audit_reply"]
     assert "Всего вопросов от HR-бота: 9." in final_res["audit_reply"]
     assert "ДУШНИЛА ДЕТЕКТЕД" in final_res["audit_reply"]
-    assert "чёрный ящик" in final_res["audit_reply"].lower()
+    assert "односторонняя асимметрия" in final_res["audit_reply"].lower()
     assert "Вопросов больше нет" not in final_res["audit_reply"]
 
 
