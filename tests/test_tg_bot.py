@@ -4,7 +4,7 @@ os.environ.setdefault("TG_API_HASH", "0123456789abcdef0123456789abcdef")
 
 import pytest
 import asyncio
-import hr_autopilot.tg_userbot as tg_mod
+import hr_autopilot.tg_bot as tg_mod
 from hr_autopilot.schemas import QuestionIntent
 
 

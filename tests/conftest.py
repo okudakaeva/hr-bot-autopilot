@@ -23,7 +23,7 @@ def isolate_test_environment(monkeypatch, tmp_path):
 
     os.environ.setdefault("TG_API_ID", "123456")
     os.environ.setdefault("TG_API_HASH", "0123456789abcdef0123456789abcdef")
-    import hr_autopilot.tg_userbot as tg_mod
+    import hr_autopilot.tg_bot as tg_mod
     monkeypatch.setattr(tg_mod.client, "send_read_acknowledge", no_read_ack)
 
     monkeypatch.setattr(ds_mod, "resolve_vacancy_from_message", no_vacancy)
