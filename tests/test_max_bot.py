@@ -176,3 +176,78 @@ async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore
     assert "На связи ГигаРекрутер Сбера" in exported_text
     assert "Сводка первичного скрининга:" in exported_text
     assert "Вы откликались на несколько вакансий" not in exported_text
+    assert chat_id not in max_mod._watchdog_tasks
+
+@pytest.mark.asyncio
+async def test_max_bot_export_command_saves_log_and_replies(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sent_calls: list[dict] = []
+
+    class DummyClient:
+        async def post(self, url, **kwargs):
+            sent_calls.append({"url": url, **kwargs})
+
+    max_mod._session_logs.clear()
+    max_mod._session_logs[555] = [
+        (False, "Здравствуйте!"),
+        (True, "Добрый день, готов обсудить."),
+    ]
+
+    update = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"is_bot": False},
+            "recipient": {"chat_id": 555},
+            "body": {"text": "/export"},
+        },
+    }
+
+    await _process_update(DummyClient(), "fake-token", update)
+    assert len(sent_calls) == 1
+    assert "сохранён в `logs/chat_max_555_" in sent_calls[0]["json"]["text"]
+    exported_files = list((tmp_path / "logs").glob("chat_max_555_*.md"))
+    assert len(exported_files) == 1
+
+
+@pytest.mark.asyncio
+async def test_max_watchdog_ping_sends_once_and_logs(monkeypatch):
+    sent_texts: list[str] = []
+    max_mod._pinged_turn.clear()
+    max_mod._watchdog_tasks.clear()
+    max_mod._session_logs.clear()
+
+    async def fast_sleep(_delay: float) -> None:
+        return None
+
+    async def fake_typing(_client, _token: str, _chat_id: int, _duration: float) -> None:
+        return None
+
+    class DummyClient:
+        async def post(self, url, **kwargs):
+            sent_texts.append(kwargs["json"]["text"])
+
+    monkeypatch.setattr(max_mod.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(max_mod, "_simulate_human_typing", fake_typing)
+    monkeypatch.setattr(max_mod, "WATCHDOG_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(max_mod, "_get_prompt_text", lambda *_args: "Вы ещё на связи?")
+
+    client = DummyClient()
+    await max_mod._watchdog_ping(client, "fake-token", 666)
+    await max_mod._watchdog_ping(client, "fake-token", 666)
+
+    assert sent_texts == ["Вы ещё на связи?"]
+    assert max_mod._session_logs[666] == [(True, "Вы ещё на связи?")]
+    max_mod._pinged_turn.clear()
+
+
+@pytest.mark.asyncio
+async def test_max_cancel_watchdog_stops_pending_ping():
+    max_mod._watchdog_tasks.clear()
+    task = max_mod.asyncio.create_task(max_mod.asyncio.sleep(10))
+    max_mod._watchdog_tasks[777] = task
+
+    max_mod._cancel_watchdog(777)
+    await max_mod.asyncio.sleep(0)
+
+    assert task.cancelled()
+    assert 777 not in max_mod._watchdog_tasks

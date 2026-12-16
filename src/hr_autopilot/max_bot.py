@@ -1,25 +1,29 @@
 import asyncio
 import os
+from datetime import datetime
 import httpx
 from dotenv import load_dotenv
-from datetime import datetime
 from hr_autopilot.dialog_service import (
     ScreeningSessionManager,
     estimate_human_delays,
     write_battle_log,
     enable_console_log,
 )
+from hr_autopilot.graph import _get_prompt_text
 from hr_autopilot.schemas import QuestionIntent
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
-
 
 load_dotenv()
 
 MAX_API_BASE = os.getenv("MAX_API_BASE", "https://platform-api2.max.ru")
+WATCHDOG_TIMEOUT_SECONDS = float(os.getenv("BOT_WATCHDOG_SECONDS", "300"))
 
 session_manager = ScreeningSessionManager()
 _session_logs: dict[int, list[tuple[bool, str]]] = {}
 _chat_locks: dict[int, asyncio.Lock] = {}
+_watchdog_tasks: dict[int, asyncio.Task] = {}
+_pinged_turn: set[int] = set()
+
 
 def _export_max_battle_log(chat_id: int) -> tuple[str, int]:
     entries = _session_logs.get(chat_id, [])
@@ -57,6 +61,39 @@ async def _simulate_human_typing(
         remaining -= chunk
 
 
+def _cancel_watchdog(chat_id: int) -> None:
+    task = _watchdog_tasks.pop(chat_id, None)
+    if task and not task.done():
+        task.cancel()
+
+
+async def _watchdog_ping(
+    client: httpx.AsyncClient,
+    token: str,
+    chat_id: int,
+) -> None:
+    try:
+        await asyncio.sleep(WATCHDOG_TIMEOUT_SECONDS)
+        if chat_id in _pinged_turn:
+            return
+        async with _chat_locks.setdefault(chat_id, asyncio.Lock()):
+            _pinged_turn.add(chat_id)
+            ping_text = _get_prompt_text("watchdog_ping", "Ау?")
+            await _simulate_human_typing(client, token, chat_id, 1.2)
+            await client.post(
+                f"{MAX_API_BASE}/messages",
+                headers={"Authorization": token},
+                params={"chat_id": chat_id},
+                json={"text": ping_text},
+            )
+            _session_logs.setdefault(chat_id, []).append((True, ping_text))
+            print(f"⏰ [MAX Watchdog 5m] Отправлен пинг в чат {chat_id}: {ping_text}")
+    except asyncio.CancelledError:
+        return
+    except Exception as exc:
+        print(f"[MAX WATCHDOG ERROR]: {type(exc).__name__}: {exc}")
+
+
 async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -> None:
     if update.get("update_type") != "message_created":
         return
@@ -71,6 +108,9 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
         return
 
     async with _chat_locks.setdefault(chat_id, asyncio.Lock()):
+        _cancel_watchdog(chat_id)
+        _pinged_turn.discard(chat_id)
+
         if text.startswith("/reset"):
             session_manager.reset_dialog_memory(chat_id)
             session_manager.invalidate_portfolio_cache()
@@ -82,7 +122,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
                 json={"text": "🧹 Память диалога и кэш портфолио сброшены."},
             )
             return
-        
+
         if text.startswith("/refresh"):
             session_manager.invalidate_portfolio_cache()
             works = await session_manager.get_portfolio_works(force_refresh=True)
@@ -92,6 +132,16 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
                 headers={"Authorization": token},
                 params={"chat_id": chat_id},
                 json={"text": f"🔄 Кэш портфолио обновлён ({len(works)} работ): {titles}"},
+            )
+            return
+
+        if text.startswith("/export"):
+            exported_file, count = _export_max_battle_log(chat_id)
+            await client.post(
+                f"{MAX_API_BASE}/messages",
+                headers={"Authorization": token},
+                params={"chat_id": chat_id},
+                json={"text": f"📜 Лог диалога ({count} сообщ.) сохранён в `logs/{exported_file}`!"},
             )
             return
 
@@ -134,7 +184,8 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
         if result.get("session_closed"):
             exported_file, count = _export_max_battle_log(chat_id)
             print(f"💾 [MAX Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
-
+        elif WATCHDOG_TIMEOUT_SECONDS > 0:
+            _watchdog_tasks[chat_id] = asyncio.create_task(_watchdog_ping(client, token, chat_id))
 
 
 async def run_max_polling() -> None:

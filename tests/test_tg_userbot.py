@@ -3,6 +3,7 @@ os.environ.setdefault("TG_API_ID", "123456")
 os.environ.setdefault("TG_API_HASH", "0123456789abcdef0123456789abcdef")
 
 import pytest
+import asyncio
 import hr_autopilot.tg_userbot as tg_mod
 from hr_autopilot.schemas import QuestionIntent
 
@@ -262,3 +263,51 @@ async def test_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_pat
     assert "На связи ГигаРекрутер Сбера" in exported_text
     assert "Сводка первичного скрининга:" in exported_text
     assert "Вы откликались на несколько вакансий" not in exported_text
+    assert chat_id not in tg_mod._watchdog_tasks
+
+
+@pytest.mark.asyncio
+async def test_watchdog_ping_sends_configured_message_once(monkeypatch):
+    sent: list[tuple[int, str]] = []
+    tg_mod._pinged_turn.clear()
+    tg_mod._watchdog_tasks.clear()
+
+    async def fast_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(tg_mod.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(tg_mod, "WATCHDOG_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(tg_mod, "_get_prompt_text", lambda *_args: "Вы ещё на связи?")
+
+    class DummyAction:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(tg_mod.client, "action", lambda *_args: DummyAction())
+
+    async def fake_send(chat_id: int, text: str, **_kwargs):
+        sent.append((chat_id, text))
+
+    monkeypatch.setattr(tg_mod.client, "send_message", fake_send)
+
+    await tg_mod._watchdog_ping(777)
+    await tg_mod._watchdog_ping(777)
+
+    assert sent == [(777, "Вы ещё на связи?")]
+    tg_mod._pinged_turn.clear()
+
+
+@pytest.mark.asyncio
+async def test_cancel_watchdog_stops_pending_ping():
+    tg_mod._watchdog_tasks.clear()
+    task = asyncio.create_task(asyncio.sleep(10))
+    tg_mod._watchdog_tasks[888] = task
+
+    tg_mod._cancel_watchdog(888)
+    await asyncio.sleep(0)
+
+    assert task.cancelled()
+    assert 888 not in tg_mod._watchdog_tasks

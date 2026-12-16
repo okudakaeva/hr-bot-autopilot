@@ -565,7 +565,7 @@ async def test_compress_portfolio_facts_deduplicates_concurrent_calls(monkeypatc
 @pytest.mark.asyncio
 async def test_chat_completion_retries_on_429_rate_limit(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
-    monkeypatch.setenv("LLM_BASE_URL", "https://cloud.ru")
+    monkeypatch.setenv("LLM_BASE_URL", "https://foundation-models.api.cloud.ru/v1")
 
     sleeps: list[float] = []
 
