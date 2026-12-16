@@ -560,3 +560,80 @@ async def test_compress_portfolio_facts_deduplicates_concurrent_calls(monkeypatc
     assert r1 == ["Факт 1", "Факт 2"]
     assert r2 == ["Факт 1", "Факт 2"]
     assert llm_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_retries_on_429_rate_limit(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://cloud.ru")
+
+    sleeps: list[float] = []
+
+    async def fast_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(graph_mod.asyncio, "sleep", fast_sleep)
+
+    attempts = 0
+
+    class DummyCompletions:
+        async def create(self, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise RuntimeError("RateLimitError: Error code: 429 - Too Many Requests")
+
+            class Msg:
+                content = "Успешный ответ после ретрая."
+
+            class Choice:
+                message = Msg()
+
+            class Resp:
+                choices = [Choice()]
+
+            return Resp()
+
+    class DummyChat:
+        completions = DummyCompletions()
+
+    class DummyClient:
+        chat = DummyChat()
+
+    monkeypatch.setattr(graph_mod, "_get_llm_client", lambda *_args: DummyClient())
+
+    result = await graph_mod._chat_completion("sys", "usr", temperature=0.2)
+    assert result == "Успешный ответ после ретрая."
+    assert attempts == 3
+    assert sleeps == [2.0, 4.0]
+
+
+def test_guardrails_blocks_repeated_5gram_across_turns():
+    state: graph_mod.AgentState = {
+        "intent": QuestionIntent.TECH_STACK,
+        "draft_reply": (
+            "В этом проекте я применила асинхронный граф и строгие контракты, "
+            "поэтому привыкла переводить размытые бизнес задачи в предсказуемую архитектуру."
+        ),
+        "dialog_history": [
+            "HR: Расскажите о мотивации?",
+            "Кандидат: За восемь лет я привыкла переводить размытые бизнес задачи в предсказуемую архитектуру без лишнего инференса.",
+        ],
+        "profile": {},
+    }
+    res = graph_mod.guardrails_node(state)
+    assert res["passed_guardrails"] is False
+    assert "повторила оборот" in res["guardrail_feedback"].lower()
+
+
+@pytest.mark.asyncio
+async def test_greeting_with_now_prompt_holds_back_stack_and_links():
+    graph = build_screening_graph()
+    res = await _run(
+        "Здравствуйте! Команда AI Finance разрабатывает AI-агента для пилотов. "
+        "Будет удобно прямо сейчас ответить на несколько вопросов по этой позиции?",
+        graph=graph,
+        thread_id="greeting-hold-stack-thread",
+    )
+    assert res["intent"] == QuestionIntent.GREETING
+    assert any("не перечисляй стек" in f.lower() for f in res["context_facts"])

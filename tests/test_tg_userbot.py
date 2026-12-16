@@ -9,19 +9,20 @@ from hr_autopilot.schemas import QuestionIntent
 
 @pytest.mark.asyncio
 async def test_try_rate_bot_message_clicks_two_stars(monkeypatch):
-    clicked: list[str] = []
+    clicked: list[tuple[int, int]] = []
 
     async def fast_sleep(_delay: float) -> None:
         return None
 
+    async def fake_read_ack(_chat_id: int, _msg) -> None:
+        return None
+
     monkeypatch.setattr(tg_mod.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(tg_mod.client, "send_read_acknowledge", fake_read_ack)
 
     class DummyButton:
         def __init__(self, text: str):
             self.text = text
-
-        async def click(self) -> None:
-            clicked.append(self.text)
 
     class DummyMessage:
         buttons = [
@@ -29,9 +30,13 @@ async def test_try_rate_bot_message_clicks_two_stars(monkeypatch):
             [DummyButton("★★★★☆"), DummyButton("★★★★★")],
         ]
 
-    rated = await tg_mod._try_rate_bot_message(DummyMessage())
-    assert rated is not None and "★★☆☆☆" in rated
-    assert clicked == ["★★☆☆☆"]
+        async def click(self, row: int, col: int) -> None:
+            clicked.append((row, col))
+
+    rated = await tg_mod._try_rate_bot_message(DummyMessage(), chat_id=12345)
+    assert rated is not None
+    assert "★★☆☆☆" in rated
+    assert clicked == [(0, 1)]
 
 
 @pytest.mark.asyncio

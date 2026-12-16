@@ -7,7 +7,7 @@ from hr_autopilot.dialog_service import (
     ScreeningSessionManager,
     estimate_human_delays,
     write_battle_log,
-    enable_console_log, 
+    enable_console_log,
 )
 from hr_autopilot.schemas import QuestionIntent
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
@@ -21,6 +21,7 @@ AUTO_SEND = os.getenv("AUTO_SEND", "false").lower() == "true"
 
 client = TelegramClient("hr_autopilot_session", API_ID, API_HASH)
 session_manager = ScreeningSessionManager()
+_chat_locks: dict[int, asyncio.Lock] = {}
 
 
 async def _simulate_human_typing(chat_id: int, duration: float) -> None:
@@ -32,7 +33,7 @@ async def _simulate_human_typing(chat_id: int, duration: float) -> None:
         remaining -= chunk
 
 
-async def _try_rate_bot_message(message) -> str | None:
+async def _try_rate_bot_message(message, chat_id: int) -> str | None:
     buttons = getattr(message, "buttons", None)
     if not buttons:
         return None
@@ -43,14 +44,15 @@ async def _try_rate_bot_message(message) -> str | None:
     if not (has_digit_scale or has_star_scale):
         return None
 
-    for row in buttons:
-        for btn in row:
+    for row_idx, row in enumerate(buttons):
+        for col_idx, btn in enumerate(row):
             btn_text = (btn.text or "").strip()
             star_count = btn_text.count("★") + btn_text.count("⭐")
             if btn_text == "2" or btn_text.startswith("2 ") or btn_text.startswith("2⭐") or star_count == 2:
-                await asyncio.sleep(random.uniform(1.5, 3.0))
+                await asyncio.sleep(random.uniform(1.8, 3.2))
                 try:
-                    answer = await btn.click()
+                    await client.send_read_acknowledge(chat_id, message)
+                    answer = await message.click(row_idx, col_idx)
                     note = getattr(answer, "message", None) or "ok"
                     return f"нажата кнопка {btn_text!r} ({note})"
                 except Exception as exc:
@@ -63,48 +65,48 @@ async def _handle_bot_message(message, chat_id: int) -> None:
     if not text:
         return
 
-    print(f"\n📩 [Входящий от @{TARGET_BOT}]: {text}")
+    async with _chat_locks.setdefault(chat_id, asyncio.Lock()):
+        print(f"\n📩 [Входящий от @{TARGET_BOT}]: {text}")
 
-    rate_status = await _try_rate_bot_message(message)
-    if rate_status:
-        print(f"⭐ [Автооценка] чат {chat_id}: {rate_status}")
+        rate_status = await _try_rate_bot_message(message, chat_id)
+        if rate_status:
+            print(f"⭐ [Автооценка] чат {chat_id}: {rate_status}")
 
-    result = await session_manager.process_bot_message(text, chat_id=chat_id)
-    reply = result["draft_reply"].strip()
+        result = await session_manager.process_bot_message(text, chat_id=chat_id)
+        reply = result["draft_reply"].strip()
 
-    if result["intent"] == QuestionIntent.IGNORE or not reply:
-        print(f"⏭ [Игнор технической заглушки] Intent={result['intent'].value}")
-        return
+        if result["intent"] == QuestionIntent.IGNORE or not reply:
+            print(f"⏭ [Игнор технической заглушки] Intent={result['intent'].value}")
+            return
 
-    print(f"🧠 [Intent: {result['intent'].value}] Сгенерирован ответ ({len(reply)} симв.)")
+        print(f"🧠 [Intent: {result['intent'].value}] Сгенерирован ответ ({len(reply)} симв.)")
 
-    audit_reply = (result.get("audit_reply") or "").strip()
+        audit_reply = (result.get("audit_reply") or "").strip()
 
-    if AUTO_SEND:
-        read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
-        print(f"⏳ [Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
-        await asyncio.sleep(read_delay)
-        await client.send_read_acknowledge(chat_id, message)
-        await _simulate_human_typing(chat_id, typing_delay)
-        await message.respond(reply, link_preview=False)
-        print(f"🚀 [Отправлено в чат]: {reply}")
+        if AUTO_SEND:
+            read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
+            print(f"⏳ [Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
+            await asyncio.sleep(read_delay)
+            await client.send_read_acknowledge(chat_id, message)
+            await _simulate_human_typing(chat_id, typing_delay)
+            await message.respond(reply, link_preview=False)
+            print(f"🚀 [Отправлено в чат]: {reply}")
 
-        if audit_reply:
-            await asyncio.sleep(0.25)
-            await client.send_message(chat_id, audit_reply, link_preview=False)
-            print(f"📋 [Сводка отправлена вторым сообщением]: {audit_reply}")
-            await asyncio.sleep(0.3)
-    else:
-        draft_body = f"🤖 **Вопрос HR-бота ({result['intent'].value}):**\n{text}\n\n✅ **Готовый ответ:**\n`{reply}`"
-        if audit_reply:
-            draft_body += f"\n\n📋 **Сводка (вторым сообщением):**\n`{audit_reply}`"
-        await client.send_message("me", draft_body, link_preview=False)
-        print("📌 [Черновик отправлен в Избранное]")
+            if audit_reply:
+                await asyncio.sleep(0.25)
+                await client.send_message(chat_id, audit_reply, link_preview=False)
+                print(f"📋 [Сводка отправлена вторым сообщением]: {audit_reply}")
+                await asyncio.sleep(0.3)
+        else:
+            draft_body = f"🤖 **Вопрос HR-бота ({result['intent'].value}):**\n{text}\n\n✅ **Готовый ответ:**\n`{reply}`"
+            if audit_reply:
+                draft_body += f"\n\n📋 **Сводка (вторым сообщением):**\n`{audit_reply}`"
+            await client.send_message("me", draft_body, link_preview=False)
+            print("📌 [Черновик отправлен в Избранное]")
 
-    if result.get("session_closed"):
-        exported_file, count = await export_battle_log(message.chat or chat_id)
-        print(f"💾 [Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
-
+        if result.get("session_closed"):
+            exported_file, count = await export_battle_log(message.chat or chat_id)
+            print(f"💾 [Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
 
 
 async def export_battle_log(entity) -> tuple[str, int]:
@@ -138,7 +140,6 @@ async def export_battle_log(entity) -> tuple[str, int]:
         [(bool(m.out), (m.raw_text or "").strip()) for m in chronological],
     )
     return filename, len(chronological)
-
 
 
 @client.on(events.NewMessage(from_users=TARGET_BOT))

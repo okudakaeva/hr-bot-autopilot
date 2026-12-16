@@ -74,17 +74,33 @@ async def _chat_completion(
         return None
     base_url = os.getenv("LLM_BASE_URL", DEFAULT_LLM_BASE_URL)
     client = _get_llm_client(api_key, base_url)
-    response = await client.chat.completions.create(
-        model=os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL),
-        messages=[
+    kwargs: dict = {
+        "model": os.getenv("LLM_MODEL", DEFAULT_LLM_MODEL),
+        "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=temperature,
-        max_tokens=1500,
-        extra_body={"provider": {"sort": "price"}},
-    )
-    return (response.choices[0].message.content or "").strip()
+        "temperature": temperature,
+        "max_tokens": 1500,
+    }
+    if "openrouter" in base_url.lower():
+        kwargs["extra_body"] = {"provider": {"sort": "price"}}
+
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = await client.chat.completions.create(**kwargs)
+            return (response.choices[0].message.content or "").strip()
+        except Exception as exc:
+            last_exc = exc
+            err_text = f"{type(exc).__name__}: {exc}".lower()
+            is_retryable = any(k in err_text for k in ("429", "ratelimit", "timeout", "502", "503", "504", "connection"))
+            if not is_retryable or attempt == 2:
+                raise
+            await asyncio.sleep(2.0 * (attempt + 1))
+    if last_exc:
+        raise last_exc
+    return None
 
 
 def _write_markdown_log(
@@ -471,7 +487,7 @@ async def compress_portfolio_facts(
         inventory_payload = (
             f"Активное резюме-маска ({bundle.active_mask_key}):\n{bundle.active_mask_text}\n\n"
             f"Мастер-резюме (только добор технических фактов и кейсов):\n{bundle.master_text}\n\n"
-            f"Портфолио и документация:\n{raw_works[:7200]}"
+            f"Портфолио и документация:\n{raw_works[:10000]}"
         )
         extract_prompt = _get_prompt_text(
             "extract_prompt",
@@ -693,7 +709,10 @@ def retrieve_node(state: AgentState) -> dict:
 
 
     facts_map: dict[QuestionIntent, list[str]] = {
-        QuestionIntent.GREETING: [profile.get("work_format", "")],
+        QuestionIntent.GREETING: [
+            "Это приветствие и проверка готовности начать скрининг. Коротко (1–2 предложения) подтверди готовность ответить на вопросы, отметь интерес к задаче и укажи приоритет удалённого формата. НЕ перечисляй стек, стаж и НЕ вставляй ссылки на портфолио на этом шаге.",
+            profile.get("work_format", ""),
+        ],
         QuestionIntent.SALARY: [profile.get("salary_expectation_net", ""), profile.get("work_format", "")],
         QuestionIntent.MOTIVATION: motivation_facts,
         QuestionIntent.FORMAL_CHECK: [profile.get("education", ""), *work_facts[:1]],
@@ -850,6 +869,26 @@ def guardrails_node(state: AgentState) -> dict:
                 "guardrail_feedback": "Ответ дословно повторяет твою предыдущую реплику. Переформулируй другими словами и с опорой на другой факт.",
             }
 
+    if last_candidate_turns:
+        norm_reply = re.sub(r"[^\wа-яё\s]", " ", reply.lower())
+        reply_words = [w for w in norm_reply.split() if len(w) > 2]
+        if len(reply_words) >= 5:
+            reply_ngrams = {" ".join(reply_words[i : i + 5]) for i in range(len(reply_words) - 4)}
+            for turn in last_candidate_turns:
+                past_text = turn.partition(":")[2].strip()
+                norm_past = re.sub(r"[^\wа-яё\s]", " ", past_text.lower())
+                past_words = [w for w in norm_past.split() if len(w) > 2]
+                past_ngrams = {" ".join(past_words[i : i + 5]) for i in range(len(past_words) - 4)}
+                overlap = reply_ngrams & past_ngrams
+                if overlap:
+                    repeated_phrase = next(iter(overlap))
+                    return {
+                        "passed_guardrails": False,
+                        "guardrail_feedback": (
+                            f"Ты повторила оборот из своей прошлой реплики («{repeated_phrase}»). "
+                            "Перепиши ответ свежими формулировками без копипасты прошлых фраз."
+                        ),
+                    }
 
     return {"passed_guardrails": True, "guardrail_feedback": ""}
 
