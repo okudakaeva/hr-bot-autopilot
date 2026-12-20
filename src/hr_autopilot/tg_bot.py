@@ -48,11 +48,19 @@ async def _try_rate_bot_message(message, chat_id: int) -> str | None:
     if not (has_digit_scale or has_star_scale):
         return None
 
+    target_stars = session_manager.compute_bot_rating(chat_id)
+    target_str = str(target_stars)
+
     for row_idx, row in enumerate(buttons):
         for col_idx, btn in enumerate(row):
             btn_text = (btn.text or "").strip()
             star_count = btn_text.count("★") + btn_text.count("⭐")
-            if btn_text == "2" or btn_text.startswith("2 ") or btn_text.startswith("2⭐") or star_count == 2:
+            if (
+                btn_text == target_str
+                or btn_text.startswith(f"{target_str} ")
+                or btn_text.startswith(f"{target_str}⭐")
+                or star_count == target_stars
+            ):
                 await asyncio.sleep(random.uniform(1.8, 3.2))
                 try:
                     await client.send_read_acknowledge(chat_id, message)
@@ -61,6 +69,7 @@ async def _try_rate_bot_message(message, chat_id: int) -> str | None:
                     return f"нажата кнопка {btn_text!r} ({note})"
                 except Exception as exc:
                     return f"ошибка клика по {btn_text!r}: {type(exc).__name__}: {exc}"
+
     return None
 
 

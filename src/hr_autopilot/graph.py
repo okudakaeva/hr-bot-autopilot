@@ -669,23 +669,27 @@ def retrieve_node(state: AgentState) -> dict:
         work_facts = [f"Портфолио: {portfolio_url}"]
 
     cq_rounds = state.get("candidate_question_rounds", 0)
-    probe_facts = list(profile.get("red_flags_to_probe", []))
+    raw_red_flags = [
+        flag for flag in profile.get("red_flags_to_probe", [])
+        if "бесплатн" not in flag.lower() and "аудит" not in flag.lower()
+    ]
+    probe_facts = list(raw_red_flags)
     if intent == QuestionIntent.CANDIDATE_QUESTIONS and evasion_count == 0:
         if cq_rounds <= 1:
             probe_facts.insert(
                 0,
-                "Это первый запрос встречных вопросов от бота. Задай 2 конкретных, вежливых вопроса по пунктам ниже — НЕ прощайся и НЕ закрывай диалог.",
+                "Это первый запрос встречных вопросов от бота. Задай 2 конкретных, вежливых вопроса по пунктам ниже — НЕ прощайся, НЕ вставляй ссылки на репозитории и НЕ закрывай диалог.",
             )
         else:
             probe_facts.insert(
                 0,
-                "Это повторный запрос встречных вопросов. Задай 1 короткое уточнение по оставшемуся открытому пункту из списка ниже (не повторяя уже прояснённые) — НЕ прощайся и НЕ закрывай диалог.",
+                "Это повторный запрос встречных вопросов. Задай 1 короткое уточнение по оставшемуся открытому пункту из списка ниже (не повторяя уже прояснённые) — НЕ прощайся, НЕ вставляй ссылки и НЕ закрывай диалог.",
             )
     elif evasion_count > 0:
         probe_facts.insert(
             0,
             f"HR-бот уклонился от прямого ответа (попытка {evasion_count} из {EVASION_THRESHOLD}). "
-            "Зафиксируй отсутствие конкретики и мягко переуточни критичные условия.",
+            "Зафиксируй отсутствие конкретики и мягко переуточни критичные условия (без ссылок на портфолио).",
         )
 
     tech_grounding_hint = _get_prompt_text(
@@ -700,13 +704,23 @@ def retrieve_node(state: AgentState) -> dict:
     )
 
     motivation_pitch = _get_prompt_text("motivation_pitch").strip()
-    vac_lower = state.get("vacancy_context", "").lower()
-    is_ai_context = bool(re.search(r"\b(ai|llm|ml|agent|agents|rag|langgraph|genai)\b", vac_lower))
-    motivation_facts = [*work_facts[:2]]
+    full_context_lower = (
+        f"{state.get('vacancy_context', '')} {history_blob} {state.get('bot_message', '')}"
+    ).lower()
+    is_ai_context = bool(
+        re.search(
+            r"(?:\b(?:ai|llm|ml|agent|agents|rag|langgraph|genai|kandinsky|gigachat)\b|ии[-\s]?агент|агентов|агентн|нейросет|генеративн)",
+            full_context_lower,
+        )
+    )
 
     if is_ai_context and motivation_pitch:
-        motivation_facts.insert(0, motivation_pitch)
-
+        motivation_facts = [
+            "Ответь с лёгкой профессиональной самоиронией, используя идею ниже. НЕ перечисляй сейчас весь стек библиотек и НЕ вставляй ссылки на GitHub — прибереги их для технических вопросов.",
+            motivation_pitch,
+        ]
+    else:
+        motivation_facts = [*work_facts[:2]]
 
     facts_map: dict[QuestionIntent, list[str]] = {
         QuestionIntent.GREETING: [
@@ -739,6 +753,7 @@ def _humanize_text(text: str) -> str:
         text = text.replace(src, dst)
 
     text = re.sub(r"(\*\*|__|`)", "", text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\2", text)
     text = INTERNAL_IDENTIFIER_PATTERN.sub("", text)
     text = KEYBOARD_WHITELIST.sub("", text)
     text = re.sub(r"[ \t]{2,}", " ", text)

@@ -79,7 +79,7 @@ async def _watchdog_ping(
         async with _chat_locks.setdefault(chat_id, asyncio.Lock()):
             _pinged_turn.add(chat_id)
             ping_text = _get_prompt_text("watchdog_ping", "Ау?")
-            await _simulate_human_typing(client, token, chat_id, 1.2)
+            await _simulate_human_typing(client, token, chat_id, 3)
             await client.post(
                 f"{MAX_API_BASE}/messages",
                 headers={"Authorization": token},
@@ -115,6 +115,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
             session_manager.reset_dialog_memory(chat_id)
             session_manager.invalidate_portfolio_cache()
             _session_logs.pop(chat_id, None)
+            _pinged_turn.discard(chat_id)
             await client.post(
                 f"{MAX_API_BASE}/messages",
                 headers={"Authorization": token},
@@ -159,6 +160,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
         history_buf.append((False, text))
 
         read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
+        print(f"⏳ [MAX Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
         await asyncio.sleep(read_delay)
         await _simulate_human_typing(client, token, chat_id, typing_delay)
 

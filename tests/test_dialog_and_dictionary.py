@@ -18,13 +18,17 @@ def test_load_slang_dictionary_raises_on_corrupted_json(tmp_path, monkeypatch):
 
 
 def test_estimate_human_delays_respects_bounds():
-    short_read, short_type = estimate_human_delays(10, 15)
-    assert 1.8 <= short_read <= 7.5
-    assert 2.5 <= short_type <= 28.0
+    short_read, short_type = estimate_human_delays(10, 40)
+    assert 2.0 <= short_read <= 8.3
+    assert 3.5 <= short_type <= 14.0
+
+    medium_read, medium_type = estimate_human_delays(250, 320)
+    assert 2.0 <= medium_read <= 8.3
+    assert 12.0 <= medium_type <= 28.0
 
     long_read, long_type = estimate_human_delays(1000, 1000)
-    assert short_read <= long_read <= 7.5
-    assert short_type <= long_type <= 28.0
+    assert short_read <= long_read <= 8.3
+    assert short_type < long_type <= 28.0
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,11 @@ async def test_try_rate_bot_message_clicks_two_stars(monkeypatch):
 
     monkeypatch.setattr(tg_mod.asyncio, "sleep", fast_sleep)
     monkeypatch.setattr(tg_mod.client, "send_read_acknowledge", fake_read_ack)
+    tg_mod.session_manager._last_session_metrics[12345] = {
+        "stuffiness_detected": True,
+        "evasion_count": 2,
+        "total_questions": 8,
+    }
 
     class DummyButton:
         def __init__(self, text: str):
@@ -34,10 +39,34 @@ async def test_try_rate_bot_message_clicks_two_stars(monkeypatch):
         async def click(self, row: int, col: int) -> None:
             clicked.append((row, col))
 
-    rated = await tg_mod._try_rate_bot_message(DummyMessage(), chat_id=12345)
-    assert rated is not None
-    assert "★★☆☆☆" in rated
-    assert clicked == [(0, 1)]
+    try:
+        rated = await tg_mod._try_rate_bot_message(DummyMessage(), chat_id=12345)
+        assert rated is not None
+        assert "★★☆☆☆" in rated
+        assert clicked == [(0, 1)]
+    finally:
+        tg_mod.session_manager._last_session_metrics.pop(12345, None)
+
+
+def test_compute_bot_rating_levels_and_never_one_star():
+    mgr = tg_mod.ScreeningSessionManager()
+    try:
+        mgr._last_session_metrics[1] = {"stuffiness_detected": True, "evasion_count": 0, "total_questions": 9}
+        assert mgr.compute_bot_rating(1) == 2
+
+        mgr._last_session_metrics[2] = {"stuffiness_detected": False, "evasion_count": 1, "total_questions": 4}
+        assert mgr.compute_bot_rating(2) == 3
+
+        mgr._last_session_metrics[3] = {"stuffiness_detected": False, "evasion_count": 0, "total_questions": 4}
+        assert mgr.compute_bot_rating(3) in (4, 5)
+
+        mgr._last_session_metrics[4] = {"stuffiness_detected": False, "evasion_count": 0, "total_questions": 1}
+        assert mgr.compute_bot_rating(4) == 5
+
+        for cid in (1, 2, 3, 4):
+            assert mgr.compute_bot_rating(cid) >= 2
+    finally:
+        mgr._last_session_metrics.clear()
 
 
 @pytest.mark.asyncio

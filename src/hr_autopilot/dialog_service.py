@@ -17,8 +17,8 @@ from hr_autopilot.schemas import QuestionIntent
 import hr_autopilot.dictionary as dict_mod
 from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
 
-MIN_CPS = 5.5
-MAX_CPS = 7.0
+MIN_CPS = 14.0
+MAX_CPS = 21.0
 MAX_TYPING_SECONDS = 28.0
 DEFAULT_CACHE_MAXSIZE = 512
 DEFAULT_CACHE_TTL_SECONDS = 86_400.0
@@ -107,9 +107,11 @@ class _BoundedTTLCache:
 
 
 def estimate_human_delays(question_len: int, reply_len: int) -> tuple[float, float]:
-    read_delay = min(6.0, max(1.8, question_len / 45.0)) + random.uniform(0.5, 1.5)
+    read_delay = min(6.5, max(1.6, question_len / 55.0)) + random.uniform(0.4, 1.8)
     cps = random.uniform(MIN_CPS, MAX_CPS)
-    typing_delay = min(MAX_TYPING_SECONDS, max(2.5, reply_len / cps))
+    base_typing = reply_len / cps
+    hesitation = random.uniform(3.0, 8.5) if random.random() < 0.3 else random.uniform(0.0, 2.0)
+    typing_delay = min(MAX_TYPING_SECONDS, max(3.5, base_typing + hesitation))
     return round(read_delay, 2), round(typing_delay, 2)
 
 
@@ -127,6 +129,7 @@ class ScreeningSessionManager:
         self._lookup_attempts = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
         self._portfolio_cache = _BoundedTTLCache(maxsize=4, ttl_seconds=cache_ttl_seconds)
         self._facts_cache = _BoundedTTLCache(maxsize=cache_maxsize, ttl_seconds=cache_ttl_seconds)
+        self._last_session_metrics: dict[int, dict] = {}
 
     async def get_portfolio_works(self, force_refresh: bool = False) -> list:
         if not force_refresh:
@@ -156,6 +159,7 @@ class ScreeningSessionManager:
 
     def reset_dialog_memory(self, chat_id: int) -> None:
         thread_id = f"chat:{chat_id}"
+        self._last_session_metrics[chat_id] = {}
         if hasattr(self.graph.checkpointer, "storage"):
             self.graph.checkpointer.storage.pop(thread_id, None)
         if hasattr(self.graph.checkpointer, "writes"):
@@ -192,7 +196,7 @@ class ScreeningSessionManager:
         thread_id = f"chat:{chat_id}" if chat_id is not None else f"stateless:{uuid.uuid4()}"
         config = {"configurable": {"thread_id": thread_id}}
 
-        return await self.graph.ainvoke(
+        res = await self.graph.ainvoke(
             {
                 "bot_message": bot_message,
                 "vacancy_context": vacancy_context,
@@ -209,6 +213,13 @@ class ScreeningSessionManager:
             },
             config=config,
         )
+        if chat_id is not None:
+            self._last_session_metrics[chat_id] = {
+                "stuffiness_detected": bool(res.get("stuffiness_detected", False)),
+                "evasion_count": int(res.get("evasion_count", 0)),
+                "total_questions": int(res.get("total_questions", 0)),
+            }
+        return res
 
     def invalidate_portfolio_cache(self) -> None:
         self._portfolio_cache.clear()
@@ -238,3 +249,23 @@ class ScreeningSessionManager:
         if chat_id is not None and facts:
             self._facts_cache[chat_id] = facts
         return facts
+
+    def compute_bot_rating(self, chat_id: int) -> int:
+        metrics = self._last_session_metrics.get(chat_id, {})
+        stuffiness = bool(metrics.get("stuffiness_detected", False))
+        evasion = int(metrics.get("evasion_count", 0))
+        total_q = int(metrics.get("total_questions", 0))
+
+        if stuffiness or evasion >= 2 or total_q > 7:
+            score = 2
+        elif evasion == 1 or total_q >= 6:
+            score = 3
+        elif total_q >= 3:
+            score = 4
+        else:
+            score = 5
+
+        if not stuffiness and evasion == 0 and score < 5 and random.random() < 0.25:
+            score += 1
+
+        return max(2, min(5, score))
