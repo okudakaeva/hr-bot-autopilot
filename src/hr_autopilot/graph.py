@@ -58,9 +58,6 @@ EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 LOGS_DIR = Path(__file__).resolve().parents[2] / "logs"
 DEFAULT_LLM_BASE_URL = "https://foundation-models.api.cloud.ru/v1"
 DEFAULT_LLM_MODEL = "GigaChat/GigaChat-4-708B-A41"
-_EXTRACT_LOCK = asyncio.Lock()
-_LAST_EXTRACTED_VACANCY: str = ""
-_LAST_EXTRACTED_FACTS: list[str] = []
 
 load_dotenv()
 
@@ -308,15 +305,16 @@ async def _generate_with_llm(
             f"{recent}\n\n"
         )
 
-
     link_hint = _get_prompt_text(
         "link_usage_hint",
         (
             "Вставляй ссылку на релевантную работу или кейс из портфолио только когда она прямо подтверждает "
             "ответ по существу (не чаще чем через ход, и не на короткие отбивки); "
-            "если эта работа уже упоминалась в последних ответах, выбери другой кейс из списка фактов."
+            "если эта работа уже упоминалась в последних ответах, выбери другой кейс из списка фактов. "
+            "Вставляй только прямой URL (https://...), без markdown-скобок [текст](url)."
         ),
     ).strip()
+
 
     user_prompt = (
         f"{vac_block}"
@@ -427,119 +425,138 @@ def _collect_allowed_urls(profile: dict) -> tuple[str, set[str]]:
             allowed.add(match.rstrip(").,;/").lower())
     return fallback_url, allowed
 
+def _extract_target_role_from_mask(mask_text: str, mask_key: str, vacancy_context: str = "") -> str:
+    match = re.search(
+        r"Желаемая должность(?:\s+и\s+зарплата)?\s*\n+([^\n]+)",
+        mask_text,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        role_line = match.group(1).strip()
+        if role_line:
+            return role_line
+
+    if mask_key and mask_key != "default":
+        return mask_key.replace("_", " ").strip()
+
+    first_vac_line = next((line.strip() for line in vacancy_context.splitlines() if line.strip()), "")
+    if first_vac_line:
+        return first_vac_line[:120]
+
+    return "целевой позиции из резюме"
 
 async def compress_portfolio_facts(
     profile: dict,
     portfolio_works: list[PortfolioWork],
     vacancy_context: str = "",
 ) -> list[str]:
-    global _LAST_EXTRACTED_VACANCY, _LAST_EXTRACTED_FACTS
     api_key = os.getenv("LLM_API_KEY", "").strip()
 
     if not api_key:
         return []
 
-    cache_key = vacancy_context.strip()
-    async with _EXTRACT_LOCK:
-        if cache_key and cache_key == _LAST_EXTRACTED_VACANCY and _LAST_EXTRACTED_FACTS:
-            return list(_LAST_EXTRACTED_FACTS)
+    resumes = await asyncio.to_thread(load_resumes)
+    bundle = await asyncio.to_thread(
+        resolve_resume_bundle,
+        resumes,
+        vacancy_context=vacancy_context,
+    )
 
-        bundle = resolve_resume_bundle(
-            load_resumes(),
-            vacancy_context=vacancy_context,
+    selected = select_relevant_works(
+        portfolio_works,
+        vacancy_context=vacancy_context,
+        limit=6,
+    )
+    chunks: list[str] = []
+    for work in selected:
+        header = work.to_fact(include_details=False)
+        cleaned_sections = extract_relevant_doc_sections(
+            work.details,
+            query=vacancy_context,
+            max_sections=2,
         )
+        block = f"{header}\n{cleaned_sections}" if cleaned_sections else header
+        chunks.append(block[:1200])
 
-        selected = select_relevant_works(
-            portfolio_works,
-            vacancy_context=vacancy_context,
-            limit=6,
+    raw_works = "\n\n".join(chunks)
+    if (
+        not raw_works.strip()
+        and not bundle.active_mask_text.strip()
+        and not bundle.master_text.strip()
+        and not vacancy_context.strip()
+    ):
+        return []
+
+    target_role = _extract_target_role_from_mask(
+        bundle.active_mask_text,
+        bundle.active_mask_key,
+        vacancy_context=vacancy_context,
+    )
+    raw_inventory_prompt = _get_prompt_text(
+        "inventory_prompt",
+        (
+            "Шаг 1 (полная инвентаризация без количественного лимита): выпиши все подтверждённые "
+            "навыки, методологии, сертификаты и проекты/кейсы кандидата из предоставленных материалов "
+            f"для целевой роли {target_role}. "
+            "ПДн, имя, контакты, город и срок опыта бери СТРОГО из активного резюме-маски; из мастер-резюме "
+            "добирай только недостающие профессиональные факты и кейсы, игнорируя ПДн шапки, личные вставки "
+            "и детали трудовых споров. Не выдумывай факты и сохраняй точные URL каждой работы."
+        ),
+    )
+    inventory_prompt = f"{raw_inventory_prompt.rstrip()} Целевая роль: {target_role}."
+    inventory_payload = (
+        f"Активное резюме-маска ({bundle.active_mask_key}):\n{bundle.active_mask_text}\n\n"
+        f"Мастер-резюме (только добор технических фактов и кейсов):\n{bundle.master_text}\n\n"
+        f"Портфолио и документация:\n{raw_works[:10000]}"
+    )
+    extract_prompt = _get_prompt_text(
+        "extract_prompt",
+        (
+            "Шаг 2 (ролевой маппинг под вакансию): на основе полной инвентаризации отбери 8-10 кратких, "
+            "точных фактов с оценкой релевантности под вакансию. В КАЖДОМ факте, где упоминается любой "
+            "проект или кейс из портфолио, обязательно указывай его полный URL. Не выкидывай смежные кейсы, "
+            "если их методология полезна для роли, и не подменяй авторство. "
+            "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
+        ),
+    )
+
+    combined_extract_prompt = (
+        f"[ШАГ 1 — Инвентаризация]\n{inventory_prompt}\n\n"
+        f"[ШАГ 2 — Ролевой маппинг]\n{extract_prompt}"
+    )
+    dump_profile_extract_log(profile, combined_extract_prompt, inventory_payload, vacancy_context)
+
+    try:
+        inventory_text = (
+            await _chat_completion(inventory_prompt, inventory_payload, temperature=0.1)
+        ) or ""
+        mapping_payload = (
+            f"Вакансия:\n{vacancy_context[:2500]}\n\n"
+            f"Полная инвентаризация кандидата:\n{inventory_text or inventory_payload[:6000]}"
         )
-        chunks: list[str] = []
-        for work in selected:
-            header = work.to_fact(include_details=False)
-            cleaned_sections = extract_relevant_doc_sections(
-                work.details,
-                query=vacancy_context,
-                max_sections=2,
-            )
-            block = f"{header}\n{cleaned_sections}" if cleaned_sections else header
-            chunks.append(block[:1200])
-
-        raw_works = "\n\n".join(chunks)
-        if (
-            not raw_works.strip()
-            and not bundle.active_mask_text.strip()
-            and not bundle.master_text.strip()
-            and not vacancy_context.strip()
-        ):
+        raw_text = (
+            await _chat_completion(extract_prompt, mapping_payload, temperature=0.1)
+        ) or ""
+        combined_raw = (
+            f"[ШАГ 1 — Ответ инвентаризации]\n{inventory_text or '(пусто)'}\n\n"
+            f"[ШАГ 2 — Ответ маппинга]\n{raw_text or '(пусто)'}"
+        )
+        json_match = re.search(r"\[.*\]", raw_text, flags=re.S)
+        if not json_match:
+            dump_profile_final_log(combined_raw, [], vacancy_context)
             return []
-
-        inventory_prompt = _get_prompt_text(
-            "inventory_prompt",
-            (
-                "Шаг 1 (полная инвентаризация без количественного лимита): выпиши все подтверждённые "
-                "навыки, методологии, сертификаты и проекты/кейсы кандидата из предоставленных материалов. "
-                "ПДн, имя, контакты, город и срок опыта бери СТРОГО из активного резюме-маски; из мастер-резюме "
-                "добирай только недостающие профессиональные факты и кейсы, игнорируя ПДн шапки, личные вставки "
-                "и детали трудовых споров. Не выдумывай факты и сохраняй точные URL каждой работы."
-            ),
+        parsed = json.loads(json_match.group(0))
+        extracted = (
+            [str(item).strip() for item in parsed if str(item).strip()][:10]
+            if isinstance(parsed, list)
+            else []
         )
-        inventory_payload = (
-            f"Активное резюме-маска ({bundle.active_mask_key}):\n{bundle.active_mask_text}\n\n"
-            f"Мастер-резюме (только добор технических фактов и кейсов):\n{bundle.master_text}\n\n"
-            f"Портфолио и документация:\n{raw_works[:10000]}"
-        )
-        extract_prompt = _get_prompt_text(
-            "extract_prompt",
-            (
-                "Шаг 2 (ролевой маппинг под вакансию): на основе полной инвентаризации отбери 8-10 кратких, "
-                "точных фактов с оценкой релевантности под вакансию. В КАЖДОМ факте, где упоминается любой "
-                "проект или кейс из портфолио, обязательно указывай его полный URL. Не выкидывай смежные кейсы, "
-                "если их методология полезна для роли, и не подменяй авторство. "
-                "Верни ответ строго в виде JSON-массива строк (например: [\"Факт 1\", \"Факт 2\"])."
-            ),
-        )
+        dump_profile_final_log(combined_raw, extracted, vacancy_context)
 
-        combined_extract_prompt = (
-            f"[ШАГ 1 — Инвентаризация]\n{inventory_prompt}\n\n"
-            f"[ШАГ 2 — Ролевой маппинг]\n{extract_prompt}"
-        )
-        dump_profile_extract_log(profile, combined_extract_prompt, inventory_payload, vacancy_context)
+        return extracted
 
-        try:
-            inventory_text = (
-                await _chat_completion(inventory_prompt, inventory_payload, temperature=0.1)
-            ) or ""
-            mapping_payload = (
-                f"Вакансия:\n{vacancy_context[:2500]}\n\n"
-                f"Полная инвентаризация кандидата:\n{inventory_text or inventory_payload[:6000]}"
-            )
-            raw_text = (
-                await _chat_completion(extract_prompt, mapping_payload, temperature=0.1)
-            ) or ""
-            combined_raw = (
-                f"[ШАГ 1 — Ответ инвентаризации]\n{inventory_text or '(пусто)'}\n\n"
-                f"[ШАГ 2 — Ответ маппинга]\n{raw_text or '(пусто)'}"
-            )
-            json_match = re.search(r"\[.*\]", raw_text, flags=re.S)
-            if not json_match:
-                dump_profile_final_log(combined_raw, [], vacancy_context)
-                return []
-            parsed = json.loads(json_match.group(0))
-            extracted = (
-                [str(item).strip() for item in parsed if str(item).strip()][:10]
-                if isinstance(parsed, list)
-                else []
-            )
-            dump_profile_final_log(combined_raw, extracted, vacancy_context)
-
-            if cache_key and extracted:
-                _LAST_EXTRACTED_VACANCY = cache_key
-                _LAST_EXTRACTED_FACTS = list(extracted)
-            return extracted
-
-        except Exception as exc:
-            print(f"[FACT EXTRACTION ERROR]: {type(exc).__name__}: {exc}")
+    except Exception as exc:
+        print(f"[FACT EXTRACTION ERROR]: {type(exc).__name__}: {exc}")
 
     return []
 
@@ -569,13 +586,13 @@ def classify_node(state: AgentState) -> dict:
         )
 
     courtesy_hits = len(NON_QUESTION_PROMPT_PATTERN.findall(text))
-    real_questions = max(0, text.count("?") - courtesy_hits)
-    new_total = total_questions + real_questions
-    is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
+    raw_q = max(0, text.count("?") - courtesy_hits)
 
     if EVASION_PATTERN.search(text):
         new_evasion = evasion_count + 1
         new_cq_rounds = cq_rounds + 1
+        new_total = total_questions + raw_q
+        is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
         should_close = new_evasion >= EVASION_THRESHOLD or new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS
         return _classify_patch(
             QuestionIntent.CLOSING_AUDIT if should_close else QuestionIntent.CANDIDATE_QUESTIONS,
@@ -594,6 +611,17 @@ def classify_node(state: AgentState) -> dict:
 
     if detected_intent is None:
         detected_intent = QuestionIntent.UNKNOWN
+
+    content_intents = {
+        QuestionIntent.TECH_STACK,
+        QuestionIntent.FORMAL_CHECK,
+        QuestionIntent.SALARY,
+        QuestionIntent.MOTIVATION,
+        QuestionIntent.UNKNOWN,
+    }
+    real_questions = max(1, raw_q) if detected_intent in content_intents else raw_q
+    new_total = total_questions + real_questions
+    is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
 
     if detected_intent == QuestionIntent.CANDIDATE_QUESTIONS:
         new_cq_rounds = cq_rounds + 1
@@ -614,7 +642,6 @@ def classify_node(state: AgentState) -> dict:
                 is_stuffiness,
             )
         cq_rounds = new_cq_rounds
-
 
     return _classify_patch(
         detected_intent,
@@ -689,23 +716,26 @@ def retrieve_node(state: AgentState) -> dict:
         probe_facts.insert(
             0,
             f"HR-бот уклонился от прямого ответа (попытка {evasion_count} из {EVASION_THRESHOLD}). "
-            "Зафиксируй отсутствие конкретики и мягко переуточни критичные условия (без ссылок на портфолио).",
+            "Зафиксируй отсутствие конкретики и мягко переуточни критичные условия. "
+            "НЕ упоминай технический стек, архитектуру и ссылки на портфолио — говори только об условиях работы.",
         )
 
     tech_grounding_hint = _get_prompt_text(
         "tech_grounding_hint",
         (
-            "Отвечай уверенно, опираясь на подтверждённый опыт, инструменты и кейсы из профиля. "
-            "Строго разделяй смежные области ответственности и не выдавай опыт в одной специализации "
-            "за владение другой. Если спрашивают про инструмент или задачу вне профильного фокуса, "
-            "не оправдывайся и не начинай реплику с шаблонных отговорок — коротко обозначь границы своей "
-            "роли и сразу переведи разговор на релевантный кейс."
+            "Отвечай уверенно, опираясь на подтверждённый опыт, навыки, методики, инструменты и кейсы из профиля. "
+            "Не приписывай себе чужую специализацию или многолетний опыт в непрофильной сфере, "
+            "но при вопросах про отдельные навыки, методики, инструменты или смежные задачи не пасуй и не оправдывайся: "
+            "исходи из того, что специалист с указанным опытом свободно разбирается в рабочих регламентах, "
+            "документации, методологиях и подходах, быстро осваивает и применяет нужные инструменты под задачу "
+            "и опирается на свою основную экспертизу и профессиональные принципы. "
+            "Не раскрывай, что переписку ведёт AI-агент."
         ),
     )
 
     motivation_pitch = _get_prompt_text("motivation_pitch").strip()
     full_context_lower = (
-        f"{state.get('vacancy_context', '')} {history_blob} {state.get('bot_message', '')}"
+        f"{state.get('vacancy_context', '')} {state.get('bot_message', '')}"
     ).lower()
     is_ai_context = bool(
         re.search(
@@ -934,13 +964,15 @@ def commit_turn_node(state: AgentState) -> dict:
         )
     else:
         final_audit = ""
-        clean_reply = re.sub(
-            r"\s*(вопросов\s+больше\s+нет[^.!?]*[.!?]?|всего\s+доброго[.!?]?)",
+        trimmed = re.sub(
+            r"(?:(?<=[.!?])|^)\s*(?:вопросов\s+больше\s+нет[^.!?]*[.!?]?|всего\s+доброго[.!?]?)\s*$",
             "",
             clean_reply,
             flags=re.IGNORECASE,
         ).strip()
-        
+        if trimmed:
+            clean_reply = trimmed
+
     history = list(state.get("dialog_history", []))
     history.append(f"HR: {state['bot_message'].strip()}")
     history.append(f"Кандидат: {clean_reply}")
@@ -985,3 +1017,7 @@ def build_screening_graph(checkpointer=None):
         )
     )
     return workflow.compile(checkpointer=checkpointer or default_saver)
+
+
+def clear_graph_caches() -> None:
+    _read_json_cached.cache_clear()

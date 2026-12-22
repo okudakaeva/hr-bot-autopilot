@@ -251,3 +251,77 @@ async def test_max_cancel_watchdog_stops_pending_ping():
 
     assert task.cancelled()
     assert 777 not in max_mod._watchdog_tasks
+
+
+@pytest.mark.asyncio
+async def test_max_bot_persists_stream_across_memory_restart_and_clears_on_close(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sent_texts: list[str] = []
+
+    async def fast_sleep(_delay: float) -> None:
+        return None
+
+    async def fake_typing(_client, _token: str, _chat_id: int, _duration: float) -> None:
+        return None
+
+    async def fake_process(text: str, chat_id: int | None = None) -> dict:
+        if "уточните" in text.lower():
+            return {
+                "intent": QuestionIntent.CLOSING_AUDIT,
+                "draft_reply": "Вопросов больше нет, всего доброго.",
+                "audit_reply": "Сводка первичного скрининга:\n- Всего вопросов от HR-бота: 1.",
+                "session_closed": True,
+            }
+        return {
+            "intent": QuestionIntent.TECH_STACK,
+            "draft_reply": "Опыт с Python 8 лет.",
+            "audit_reply": "",
+            "session_closed": False,
+        }
+
+    class DummyClient:
+        async def post(self, url, **kwargs):
+            sent_texts.append(kwargs["json"]["text"])
+
+    monkeypatch.setattr(max_mod.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(max_mod, "_simulate_human_typing", fake_typing)
+    monkeypatch.setattr(max_mod.session_manager, "process_bot_message", fake_process)
+    max_mod._session_logs.clear()
+
+    chat_id = 4242
+    await _process_update(
+        DummyClient(),
+        "fake-token",
+        {
+            "update_type": "message_created",
+            "message": {
+                "sender": {"is_bot": False},
+                "recipient": {"chat_id": chat_id},
+                "body": {"text": "Расскажите про ваш стек?"},
+            },
+        },
+    )
+
+    # Имитируем рестарт процесса (очистка оперативного словаря)
+    max_mod._session_logs.clear()
+
+    await _process_update(
+        DummyClient(),
+        "fake-token",
+        {
+            "update_type": "message_created",
+            "message": {
+                "sender": {"is_bot": False},
+                "recipient": {"chat_id": chat_id},
+                "body": {"text": "Уточните на собеседовании."},
+            },
+        },
+    )
+
+    exported_files = list((tmp_path / "logs").glob(f"chat_max_{chat_id}_*.md"))
+    assert len(exported_files) == 1
+    content = exported_files[0].read_text(encoding="utf-8")
+    assert "Расскажите про ваш стек?" in content
+    assert "Опыт с Python 8 лет." in content
+    assert "Сводка первичного скрининга:" in content
+    assert not (tmp_path / "logs" / f"max_stream_{chat_id}.jsonl").exists()

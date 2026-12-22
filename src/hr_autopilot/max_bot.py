@@ -1,8 +1,11 @@
 import asyncio
+import json
 import os
 from datetime import datetime
+from pathlib import Path
 import httpx
 from dotenv import load_dotenv
+import hr_autopilot.graph as graph_mod
 from hr_autopilot.dialog_service import (
     ScreeningSessionManager,
     estimate_human_delays,
@@ -25,8 +28,46 @@ _watchdog_tasks: dict[int, asyncio.Task] = {}
 _pinged_turn: set[int] = set()
 
 
+def _max_stream_path(chat_id: int) -> Path:
+    graph_mod.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    return graph_mod.LOGS_DIR / f"max_stream_{chat_id}.jsonl"
+
+
+def _get_max_session_entries(chat_id: int) -> list[tuple[bool, str]]:
+    if chat_id in _session_logs:
+        return _session_logs[chat_id]
+    stream_file = _max_stream_path(chat_id)
+    if stream_file.exists():
+        restored: list[tuple[bool, str]] = []
+        for line in stream_file.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                restored.append((bool(rec["out"]), str(rec["text"])))
+            except Exception:
+                continue
+        _session_logs[chat_id] = restored
+        return restored
+    return _session_logs.setdefault(chat_id, [])
+
+
+def _append_max_entry(chat_id: int, is_out: bool, text: str) -> None:
+    _get_max_session_entries(chat_id).append((is_out, text))
+    stream_file = _max_stream_path(chat_id)
+    with stream_file.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"out": is_out, "text": text}, ensure_ascii=False) + "\n")
+
+
+def _clear_max_stream(chat_id: int) -> None:
+    _session_logs.pop(chat_id, None)
+    stream_file = _max_stream_path(chat_id)
+    if stream_file.exists():
+        stream_file.unlink()
+
+
 def _export_max_battle_log(chat_id: int) -> tuple[str, int]:
-    entries = _session_logs.get(chat_id, [])
+    entries = _get_max_session_entries(chat_id)
     ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H.%M")
     filename = f"chat_max_{chat_id}_{ts}.md"
     write_battle_log(filename, entries)
@@ -86,7 +127,7 @@ async def _watchdog_ping(
                 params={"chat_id": chat_id},
                 json={"text": ping_text},
             )
-            _session_logs.setdefault(chat_id, []).append((True, ping_text))
+            _append_max_entry(chat_id, True, ping_text)
             print(f"⏰ [MAX Watchdog 5m] Отправлен пинг в чат {chat_id}: {ping_text}")
     except asyncio.CancelledError:
         return
@@ -114,7 +155,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
         if text.startswith("/reset"):
             session_manager.reset_dialog_memory(chat_id)
             session_manager.invalidate_portfolio_cache()
-            _session_logs.pop(chat_id, None)
+            _clear_max_stream(chat_id)
             _pinged_turn.discard(chat_id)
             await client.post(
                 f"{MAX_API_BASE}/messages",
@@ -147,7 +188,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
             return
 
         if NEW_VACANCY_PATTERN.search(text):
-            _session_logs[chat_id] = []
+            _clear_max_stream(chat_id)
 
         result = await session_manager.process_bot_message(text, chat_id=chat_id)
         reply = result["draft_reply"].strip()
@@ -156,8 +197,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
             print(f"⏭ [MAX Игнор технической заглушки] Intent={result['intent'].value}")
             return
 
-        history_buf = _session_logs.setdefault(chat_id, [])
-        history_buf.append((False, text))
+        _append_max_entry(chat_id, False, text)
 
         read_delay, typing_delay = estimate_human_delays(len(text), len(reply))
         print(f"⏳ [MAX Имитация человека] Чтение: {read_delay}с, набор текста: {typing_delay}с...")
@@ -170,7 +210,7 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
             params={"chat_id": chat_id},
             json={"text": reply},
         )
-        history_buf.append((True, reply))
+        _append_max_entry(chat_id, True, reply)
 
         audit_reply = (result.get("audit_reply") or "").strip()
         if audit_reply:
@@ -181,11 +221,14 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
                 params={"chat_id": chat_id},
                 json={"text": audit_reply},
             )
-            history_buf.append((True, audit_reply))
+            _append_max_entry(chat_id, True, audit_reply)
 
         if result.get("session_closed"):
             exported_file, count = _export_max_battle_log(chat_id)
-            print(f"💾 [MAX Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
+            _clear_max_stream(chat_id)
+            print(f"💾 [Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
+            _pinged_turn.discard(chat_id)
+            _chat_locks.pop(chat_id, None)
         elif WATCHDOG_TIMEOUT_SECONDS > 0:
             _watchdog_tasks[chat_id] = asyncio.create_task(_watchdog_ping(client, token, chat_id))
 

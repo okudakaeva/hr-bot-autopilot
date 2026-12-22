@@ -234,3 +234,32 @@ async def test_session_manager_compresses_and_caches_facts_once_per_session(monk
 
     await manager.process_bot_message("А какой у вас стек по Web Components?", chat_id=505)
     assert extract_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_session_manager_reloads_vacancy_context_on_new_vacancy_message(monkeypatch):
+    resolved_titles: list[str] = []
+
+    async def fake_resolve(msg: str) -> VacancyData | None:
+        if "Data Scientist" in msg:
+            resolved_titles.append("Data Scientist")
+            return VacancyData(id="202", title="Data Scientist", company="СБЕР")
+        resolved_titles.append("AI Engineer")
+        return VacancyData(id="101", title="AI Engineer", company="СБЕР")
+
+    monkeypatch.setattr("hr_autopilot.dialog_service.resolve_vacancy_from_message", fake_resolve)
+
+    manager = ScreeningSessionManager()
+
+    r1 = await manager.process_bot_message(
+        "Здравствуйте! На связи ГигаРекрутер Сбера. Отклик на позицию AI Engineer.",
+        chat_id=808,
+    )
+    assert "AI Engineer" in r1["vacancy_context"]
+
+    r2 = await manager.process_bot_message(
+        "Здравствуйте! На связи ГигаРекрутер Сбера. Получил Ваш отклик на позицию Data Scientist.",
+        chat_id=808,
+    )
+    assert "Data Scientist" in r2["vacancy_context"]
+    assert resolved_titles == ["AI Engineer", "Data Scientist"]

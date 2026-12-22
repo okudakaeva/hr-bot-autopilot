@@ -225,9 +225,8 @@ class ScreeningSessionManager:
         self._portfolio_cache.clear()
         self._facts_cache.clear()
         self._vacancy_cache.clear()
-        graph_mod._read_json_cached.cache_clear()
-        dict_mod._read_slang_json.cache_clear()
-        dict_mod._read_tech_pattern.cache_clear()
+        graph_mod.clear_graph_caches()
+        dict_mod.clear_dictionary_caches()
 
     async def get_compressed_facts(
         self,

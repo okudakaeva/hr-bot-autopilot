@@ -146,6 +146,8 @@ async def _handle_bot_message(message, chat_id: int) -> None:
         if result.get("session_closed"):
             exported_file, count = await export_battle_log(message.chat or chat_id)
             print(f"💾 [Автоэкспорт завершённой сессии]: {exported_file} ({count} сообщ.)")
+            _pinged_turn.discard(chat_id)
+            _chat_locks.pop(chat_id, None)
 
         if AUTO_SEND and not result.get("session_closed") and WATCHDOG_TIMEOUT_SECONDS > 0:
             _watchdog_tasks[chat_id] = asyncio.create_task(_watchdog_ping(chat_id))

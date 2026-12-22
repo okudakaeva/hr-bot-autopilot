@@ -32,8 +32,13 @@ NEW_VACANCY_PATTERN = re.compile(
 )
 
 EVASION_PATTERN = re.compile(
-    r"(не\s+располага|нет\s+информаци|не\s+могу\s+подсказать|"
-    r"обсуждается\s+на\s+интервью|уточните\s+на\s+собеседовани|передам\s+рекрутеру)",
+    r"(?:"
+    r"нет\s+(?:информаци|данных|деталей)|"
+    r"информаци[ия]\s+(?:о|об|по)\s+[^.!?\n]{1,60}\s+нет|"
+    r"не\s+(?:располага[юем]|указан[оаы]?|описан[оаы]?)|"
+    r"уточн(?:ить|ите|им)\s+(?:на\s+собеседован|у\s+рекрутера|у\s+руководителя)|"
+    r"обсуждается\s+(?:индивидуально|на\s+интервью|с\s+рекрутером)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -65,6 +70,17 @@ DEFAULT_TECH_STACK_KEYWORDS: tuple[str, ...] = (
     r"кейс",
     r"проект",
     r"продукт",
+    r"владеет",
+    r"работаете",
+    r"применял",
+    r"использовал",
+    r"оптимизир",
+    r"метрик",
+    r"модел",
+    r"бустинг",
+    r"библиотек",
+    r"инструмент",
+    r"задач",
 )
 
 INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
@@ -164,6 +180,7 @@ INTERNAL_IDENTIFIER_PATTERN = re.compile(
     r"GREETING|SALARY|MOTIVATION|UNKNOWN|IGNORE|[A-Z]{2,}(?:_[A-Z0-9]{2,})+)\b"
 )
 
+
 @lru_cache(maxsize=4)
 def _read_slang_json(resolved_path: Path) -> tuple[
     tuple[tuple[str, str], ...],
@@ -201,6 +218,13 @@ def _read_tech_pattern(resolved_path: Path) -> re.Pattern[str]:
         keywords = list(DEFAULT_TECH_STACK_KEYWORDS)
     return re.compile("|".join(keywords), re.IGNORECASE)
 
+
 def load_tech_stack_pattern(path: Path | None = None) -> re.Pattern[str]:
     target = path or (SLANG_DICT_PATH if SLANG_DICT_PATH.exists() else EXAMPLE_SLANG_DICT_PATH)
     return _read_tech_pattern(target.resolve())
+
+
+def clear_dictionary_caches() -> None:
+    _read_slang_json.cache_clear()
+    _read_tech_pattern.cache_clear()
+

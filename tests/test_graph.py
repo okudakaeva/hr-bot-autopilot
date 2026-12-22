@@ -77,6 +77,38 @@ async def test_closing_audit_triggers_on_second_evasion():
     assert r2["passed_guardrails"] is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_evasion", "second_evasion"),
+    [
+        (
+            "На этом шаге у меня нет деталей по практическому графику команд.",
+            "Такие детали организации работы лучше уточнить у рекрутера на следующем этапе.",
+        ),
+        (
+            "В публикации не описан процесс ранжирования задач и приоритетов.",
+            "Информации о гибридном формате работы в описании нет.",
+        ),
+    ],
+)
+async def test_evasion_pattern_catches_gigarecruiter_phrasing(
+    first_evasion: str,
+    second_evasion: str,
+):
+    graph = build_screening_graph()
+    tid = f"evasion-giga-{uuid.uuid4()}"
+
+    r1 = await _run(first_evasion, graph=graph, thread_id=tid)
+    assert r1["evasion_count"] == 1
+    assert r1["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
+    assert r1["session_closed"] is False
+
+    r2 = await _run(second_evasion, graph=graph, thread_id=tid)
+    assert r2["evasion_count"] == 2
+    assert r2["intent"] == QuestionIntent.CLOSING_AUDIT
+    assert r2["session_closed"] is True
+
+
 def test_humanize_text_strips_ai_typography_and_non_keyboard_chars():
     dirty_ai_text = (
         "Привет\u00a0— это «чёрный ящик» с **жирным** текстом, "
@@ -188,6 +220,8 @@ def test_llm_client_is_reused_for_same_credentials():
         ("Как вы относитесь к работе в структуре крупного бизнеса с нефинансовыми задачами?", QuestionIntent.MOTIVATION),
         ("Есть ли у вас коммерческий опыт с PostgreSQL и Docker?", QuestionIntent.TECH_STACK),
         ("Работали ли вы руками с актуальными моделями — GPT-family, LLaMA/Mistral, Kandinsky?", QuestionIntent.TECH_STACK),
+        ("Насколько уверенно Вы работаете с PyTorch, Numpy, Sklearn и Pandas?", QuestionIntent.TECH_STACK),
+        ("Приходилось ли Вам оптимизировать модели для продакшена с помощью ONNX или TensorRT?", QuestionIntent.TECH_STACK),
         ("Расскажите немного о себе и своих увлечениях вне работы.", QuestionIntent.UNKNOWN),
         ("Остались ли у вас вопросы по зарплате и графику работы?", QuestionIntent.CANDIDATE_QUESTIONS),
         ("Можем уделить пару минут, удобно ли сейчас пообщаться?", QuestionIntent.GREETING),
@@ -533,33 +567,41 @@ async def test_classify_subtracts_courtesy_question_instead_of_zeroing():
     assert res["intent"] == QuestionIntent.TECH_STACK
     assert res["total_questions"] == 1
 
+
 @pytest.mark.asyncio
-async def test_compress_portfolio_facts_deduplicates_concurrent_calls(monkeypatch):
+async def test_classify_counts_declarative_requirement_with_courtesy_tail_as_one_question():
+    graph = build_screening_graph()
+    res = await _run(
+        "Спасибо. В этой роли также потребуется опыт кластерного и факторного анализа для сегментации клиентов. Готовы продолжить?",
+        graph=graph,
+        thread_id="declarative-courtesy-thread",
+    )
+    assert res["intent"] == QuestionIntent.TECH_STACK
+    assert res["total_questions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_compress_portfolio_facts_isolates_concurrent_different_vacancies(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
-    monkeypatch.setattr(graph_mod, "_LAST_EXTRACTED_VACANCY", "")
-    monkeypatch.setattr(graph_mod, "_LAST_EXTRACTED_FACTS", [])
 
-    llm_calls = 0
-
-    async def slow_completion(system_prompt: str, user_prompt: str, temperature: float) -> str:
-        nonlocal llm_calls
-        llm_calls += 1
-        await asyncio.sleep(0.02)
+    async def fake_completion(system_prompt: str, user_prompt: str, temperature: float) -> str:
+        await asyncio.sleep(0.01)
         if "Шаг 1" in system_prompt:
-            return "Инвентаризация"
-        return '["Факт 1", "Факт 2"]'
+            return user_prompt
+        if "Frontend" in user_prompt:
+            return '["Факт Frontend"]'
+        return '["Факт Backend"]'
 
-    monkeypatch.setattr(graph_mod, "_chat_completion", slow_completion)
+    monkeypatch.setattr(graph_mod, "_chat_completion", fake_completion)
     monkeypatch.setattr(graph_mod, "load_resumes", lambda: [])
 
     profile = load_profile()
-    r1, r2 = await asyncio.gather(
-        graph_mod.compress_portfolio_facts(profile, [], vacancy_context="AI Engineer Concurrent"),
-        graph_mod.compress_portfolio_facts(profile, [], vacancy_context="AI Engineer Concurrent"),
+    r_fe, r_be = await asyncio.gather(
+        graph_mod.compress_portfolio_facts(profile, [], vacancy_context="Frontend Developer"),
+        graph_mod.compress_portfolio_facts(profile, [], vacancy_context="Backend Python Developer"),
     )
-    assert r1 == ["Факт 1", "Факт 2"]
-    assert r2 == ["Факт 1", "Факт 2"]
-    assert llm_calls == 2
+    assert r_fe == ["Факт Frontend"]
+    assert r_be == ["Факт Backend"]
 
 
 @pytest.mark.asyncio
@@ -637,3 +679,93 @@ async def test_greeting_with_now_prompt_holds_back_stack_and_links():
     )
     assert res["intent"] == QuestionIntent.GREETING
     assert any("не перечисляй стек" in f.lower() for f in res["context_facts"])
+
+
+@pytest.mark.asyncio
+async def test_compress_portfolio_facts_uses_target_role_from_active_mask(monkeypatch):
+    from hr_autopilot.resume_loader import LoadedResume
+
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+
+    captured_system_prompts: list[str] = []
+
+    async def fake_completion(system_prompt: str, user_prompt: str, temperature: float) -> str:
+        captured_system_prompts.append(system_prompt)
+        if "Шаг 1" in system_prompt:
+            return "Инвентаризация для системного аналитика"
+        return '["Опыт проектирования BPMN и REST API контрактов"]'
+
+    monkeypatch.setattr(graph_mod, "_chat_completion", fake_completion)
+    monkeypatch.setattr(
+        graph_mod,
+        "load_resumes",
+        lambda: [
+            LoadedResume(
+                role_key="default",
+                text="Желаемая должность и зарплата\nСистемный аналитик Senior\nНавыки BPMN UML SQL",
+                default_role=True,
+            )
+        ],
+    )
+
+    facts = await graph_mod.compress_portfolio_facts(
+        load_profile(),
+        [],
+        vacancy_context="Системный аналитик (Операционные риски)",
+    )
+    assert facts == ["Опыт проектирования BPMN и REST API контрактов"]
+    assert captured_system_prompts
+    assert f"Целевая роль: Системный аналитик Senior" in captured_system_prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_motivation_pitch_applies_only_to_ai_vacancies(monkeypatch):
+    monkeypatch.setattr(
+        graph_mod,
+        "_get_prompt_text",
+        lambda key, default="", prompts=None: (
+            "Идея про тестирование продающего Python-агента на LangGraph."
+            if key == "motivation_pitch"
+            else default
+        ),
+    )
+    graph = build_screening_graph()
+    profile = load_profile()
+
+    ai_state = {
+        "bot_message": "Чем вас заинтересовала данная вакансия?",
+        "vacancy_context": "AI Engineer / LLM Agents",
+        "profile": profile,
+        "portfolio_works": [],
+        "intent": QuestionIntent.UNKNOWN,
+        "context_facts": [],
+        "draft_reply": "",
+        "passed_guardrails": False,
+        "guardrail_feedback": "",
+        "revision_count": 0,
+        "audit_reply": "",
+    }
+    res_ai = await graph.ainvoke(ai_state, config={"configurable": {"thread_id": "mot-ai"}})
+    assert any("Python-агента" in f for f in res_ai["context_facts"])
+
+    fe_state = dict(ai_state, vacancy_context="Senior React / React Native Developer")
+    res_fe = await graph.ainvoke(fe_state, config={"configurable": {"thread_id": "mot-fe"}})
+    assert not any("Python-агента" in f for f in res_fe["context_facts"])
+
+
+@pytest.mark.asyncio
+async def test_evasion_reprobe_forbids_tech_stack_and_links():
+    graph = build_screening_graph()
+    res = await _run(
+        "К сожалению, этой информацией о графике и переработках я не располагаю.",
+        graph=graph,
+        thread_id="evasion-no-stack-thread",
+    )
+    assert res["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
+    assert any("не упоминай технический стек" in f.lower() for f in res["context_facts"])
+
+
+def test_humanize_text_unwraps_markdown_links_to_raw_url():
+    raw = "Подробнее в репозитории [breathe-rhythm](https://github.com)."
+    cleaned = _humanize_text(raw)
+    assert cleaned == "Подробнее в репозитории https://github.com."
