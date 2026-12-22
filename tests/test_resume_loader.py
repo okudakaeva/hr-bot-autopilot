@@ -75,3 +75,33 @@ def test_resolve_resume_bundle_prepends_master_notes(tmp_path: Path, monkeypatch
 
 def test_load_resumes_returns_empty_for_missing_dir(tmp_path: Path) -> None:
     assert resume_loader.load_resumes(tmp_path / "does_not_exist") == []
+
+
+def test_resolve_resume_bundle_prefers_ai_mask_over_generic_developer_title(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(resume_loader, "DEFAULT_RESUMES_DIR", tmp_path)
+    resumes = [
+        resume_loader.LoadedResume(
+            role_key="senior_angular",
+            text=(
+                "Желаемая должность и зарплата\n"
+                "Senior Angular Developer / Старший фронтенд-разработчик\n"
+                "Навыки Angular TypeScript RxJS Signals REST API"
+            ),
+        ),
+        resume_loader.LoadedResume(
+            role_key="ai_engineer",
+            text=(
+                "Желаемая должность и зарплата\n"
+                "AI Engineer / Solution & LLM Architect (Python, LangGraph)\n"
+                "Навыки Python LangGraph LLM AI Agents Guardrails FastAPI Pydantic RAG"
+            ),
+        ),
+    ]
+    bundle = resume_loader.resolve_resume_bundle(
+        resumes,
+        vacancy_context="Вакансия: Разработчик ИИ агентов (СБЕР, ID 140865885)",
+    )
+    assert bundle.active_mask_key == "ai_engineer"
+

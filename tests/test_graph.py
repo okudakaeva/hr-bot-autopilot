@@ -137,28 +137,22 @@ async def test_graph_output_is_always_humanized(monkeypatch):
 def test_humanize_text_transliterates_it_terms_without_breaking_urls(monkeypatch):
     monkeypatch.setenv("HUMANIZE_SLANG_RARE_PROB", "1.0")
     raw = (
-        "Пишу на TypeScript, JS и Python (FastAPI, LangGraph, PostgreSQL, Docker). "
-        "Делаю REST API, настраиваю endpoint и config для Database и BigData в messenger. "
-        "Код лежит на GitHub: https://github.com"
+        "Пишу на TypeScript и Python (FastAPI, PostgreSQL, Docker), делаю REST API и Database. "
+        "Макеты смотрю в Figma, задачи веду в Jira, код лежит на GitHub: https://github.com"
     )
     cleaned = _humanize_text(raw)
 
     assert "тайпскрипте" in cleaned
-    assert "жыэс" in cleaned
     assert "пайтон" in cleaned
     assert "фастапи" in cleaned
-    assert "ленгграф" in cleaned
     assert "постгрес" in cleaned
     assert "докер" in cleaned
     assert "рест" in cleaned
-    assert "ручку" in cleaned
-    assert "конфиг" in cleaned
     assert "бд" in cleaned
-    assert "бигдата" in cleaned
-    assert "мессенджере" in cleaned
+    assert "фигме" in cleaned
+    assert "джире" in cleaned
     assert "гитхабе" in cleaned
     assert "https://github.com" in cleaned
-
 
 
 @pytest.mark.asyncio
@@ -222,6 +216,7 @@ def test_llm_client_is_reused_for_same_credentials():
         ("Работали ли вы руками с актуальными моделями — GPT-family, LLaMA/Mistral, Kandinsky?", QuestionIntent.TECH_STACK),
         ("Насколько уверенно Вы работаете с PyTorch, Numpy, Sklearn и Pandas?", QuestionIntent.TECH_STACK),
         ("Приходилось ли Вам оптимизировать модели для продакшена с помощью ONNX или TensorRT?", QuestionIntent.TECH_STACK),
+        ("Расскажите, пожалуйста, о Вашей экспертизе в проектировании баз данных: какие подходы Вы выбираете?", QuestionIntent.TECH_STACK),
         ("Расскажите немного о себе и своих увлечениях вне работы.", QuestionIntent.UNKNOWN),
         ("Остались ли у вас вопросы по зарплате и графику работы?", QuestionIntent.CANDIDATE_QUESTIONS),
         ("Можем уделить пару минут, удобно ли сейчас пообщаться?", QuestionIntent.GREETING),

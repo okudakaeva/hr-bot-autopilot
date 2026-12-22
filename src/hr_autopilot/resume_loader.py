@@ -2,11 +2,11 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 from pypdf import PdfReader
+from hr_autopilot.dictionary import load_role_matching_rules
 from hr_autopilot.portfolio_loader import _tokenize
 
 DEFAULT_RESUMES_DIR = Path(__file__).resolve().parents[2] / "data" / "resumes"
 _pdf_cache: dict[tuple[Path, int, int], str] = {}
-
 
 @dataclass(frozen=True)
 class LoadedResume:
@@ -21,6 +21,14 @@ class ResolvedResumeBundle:
     master_text: str
     active_mask_key: str
     active_mask_text: str
+
+
+def _expand_domain_tokens(tokens: set[str], synonyms: dict[str, frozenset[str]]) -> set[str]:
+    expanded = set(tokens)
+    for tok in tokens:
+        if tok in synonyms:
+            expanded.update(synonyms[tok])
+    return expanded
 
 
 def _extract_pdf_text(pdf_path: Path) -> str:
@@ -90,14 +98,27 @@ def _extract_mask_sections(text: str) -> tuple[str, str, str]:
     return title_part, skills_part, text
 
 
-def _score_mask(mask: LoadedResume, vac_tokens: set[str]) -> int:
+def _score_mask(
+    mask: LoadedResume,
+    vac_tokens: set[str],
+    generic_tokens: frozenset[str],
+    synonyms: dict[str, frozenset[str]],
+) -> int:
     if not vac_tokens:
         return 0
+    expanded_vac = _expand_domain_tokens(vac_tokens, synonyms)
     title_part, skills_part, full_text = _extract_mask_sections(mask.text)
-    title_hits = len(vac_tokens & _tokenize(f"{mask.role_key} {title_part}"))
-    skills_hits = len(vac_tokens & _tokenize(skills_part))
-    body_hits = len(vac_tokens & _tokenize(full_text))
-    return title_hits * 5 + skills_hits * 3 + body_hits
+    title_tokens = _expand_domain_tokens(_tokenize(f"{mask.role_key} {title_part}"), synonyms)
+    skills_tokens = _expand_domain_tokens(_tokenize(skills_part), synonyms)
+    body_tokens = _expand_domain_tokens(_tokenize(full_text), synonyms)
+
+    title_overlap = expanded_vac & title_tokens
+    specific_title_hits = len(title_overlap - generic_tokens)
+    generic_title_hits = len(title_overlap & generic_tokens)
+
+    skills_hits = len(expanded_vac & skills_tokens)
+    body_hits = len(expanded_vac & body_tokens)
+    return specific_title_hits * 5 + generic_title_hits + skills_hits * 3 + body_hits
 
 
 def resolve_resume_bundle(
@@ -127,7 +148,8 @@ def resolve_resume_bundle(
     if not vac_tokens:
         chosen = default_mask
     else:
-        scored = [(m, _score_mask(m, vac_tokens)) for m in masks]
+        generic_tokens, synonyms = load_role_matching_rules()
+        scored = [(m, _score_mask(m, vac_tokens, generic_tokens, synonyms)) for m in masks]
         best_mask, best_score = max(scored, key=lambda pair: (pair[1], pair[0].default_role))
         chosen = best_mask if best_score >= min_score else default_mask
 

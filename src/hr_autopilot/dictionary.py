@@ -84,7 +84,10 @@ DEFAULT_TECH_STACK_KEYWORDS: tuple[str, ...] = (
     r"бустинг",
     r"библиотек",
     r"инструмент",
+    r"методик",
+    r"методолог",
     r"задач",
+    r"экспертиз",
 )
 
 INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
@@ -240,4 +243,29 @@ def load_tech_stack_pattern(path: Path | None = None) -> re.Pattern[str]:
 def clear_dictionary_caches() -> None:
     _read_slang_json.cache_clear()
     _read_tech_pattern.cache_clear()
+    _read_role_matching_rules.cache_clear()
 
+
+@lru_cache(maxsize=4)
+def _read_role_matching_rules(resolved_path: Path) -> tuple[frozenset[str], dict[str, frozenset[str]]]:
+    with resolved_path.open("r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    generic_tokens = frozenset(
+        str(t).strip().lower()
+        for t in raw.get("generic_role_tokens", [])
+        if str(t).strip()
+    )
+    synonyms: dict[str, frozenset[str]] = {}
+    for key, vals in raw.get("cross_lang_synonyms", {}).items():
+        if isinstance(vals, list):
+            k_norm = str(key).strip().lower()
+            v_norm = frozenset(str(v).strip().lower() for v in vals if str(v).strip())
+            if k_norm and v_norm:
+                synonyms[k_norm] = v_norm
+    return generic_tokens, synonyms
+
+
+def load_role_matching_rules(path: Path | None = None) -> tuple[frozenset[str], dict[str, frozenset[str]]]:
+    target = path or (SLANG_DICT_PATH if SLANG_DICT_PATH.exists() else EXAMPLE_SLANG_DICT_PATH)
+    return _read_role_matching_rules(target.resolve())

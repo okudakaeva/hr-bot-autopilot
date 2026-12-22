@@ -81,7 +81,7 @@ pip install -e ".[dev]"
 cp .env.example .env
 cp data/candidate_profile.example.json data/candidate_profile.json
 cp data/prompts.example.json data/prompts.json
-cp data/slang_dictionary.example.json data/slang_dictionary.json
+cp data/slang_dictionary.json data/slang_dictionary.json
 
 # Опционально (рекомендуется): положите PDF-резюме в data/resumes/
 # master.pdf (полная база фактов), default.pdf (базовая маска), <role>.pdf (профильные роли)
