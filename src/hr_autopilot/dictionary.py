@@ -111,7 +111,7 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
     (
         QuestionIntent.SALARY,
         re.compile(
-            r"(?<!\w)(зарплат|заработн|оплат|доход|ожидан|вилк|финанс|компенсац|вознагражден|оклад|net|gross)",
+            r"(?<!\w)(?:зарплат|заработн|оплат|доход|ожидан|вилк|финанс|компенсац|оклад|net|gross|вознагражден\w*(?!.*(?:reward|агент|модел)))",
             re.IGNORECASE,
         ),
     ),
@@ -182,6 +182,15 @@ PREPOSITIONAL_TRIGGERS = re.compile(
 INTERNAL_IDENTIFIER_PATTERN = re.compile(
     r"\b(?:TECH_QUIZ_OVERLOAD|CLOSING_AUDIT|CANDIDATE_QUESTIONS|FORMAL_CHECK|TECH_STACK|"
     r"GREETING|SALARY|MOTIVATION|UNKNOWN|IGNORE|[A-Z]{2,}(?:_[A-Z0-9]{2,})+)\b"
+)
+
+GREEDY_PAWS_PATTERN = re.compile(
+    r"(?:"
+    r"(?<!\w)(?:оплат|зарплат|заработн|доход|компенсац|оклад|вилк)|"
+    r"(?<!\w)плат[аыуе](?!\w)|"
+    r"(?<!\w)вознагражден\w*(?!.*(?:reward|агент|модел))"
+    r")",
+    re.IGNORECASE,
 )
 
 

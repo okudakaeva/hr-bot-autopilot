@@ -805,3 +805,38 @@ def test_guardrails_ignores_shared_github_domain_in_5grams():
     }
     res = graph_mod.guardrails_node(state)
     assert res["passed_guardrails"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payment_question",
+    [
+        "Какое денежное вознаграждение Вы ожидаете?",
+        "Давайте обсудим оплату труда на этой позиции.",
+        "Какую плату за работу вы рассматриваете?",
+    ],
+)
+async def test_greedy_paws_mode_triggers_on_payment_and_reward_questions(payment_question: str):
+    res = await _run(payment_question)
+    assert res["intent"] == QuestionIntent.SALARY
+    assert "платите" in res["draft_reply"].lower()
+    assert "300 000" in res["draft_reply"]
+    assert res["passed_guardrails"] is True
+
+
+@pytest.mark.asyncio
+async def test_greedy_paws_mode_ignores_ml_reward_models_and_payment_gateways():
+    res = await _run(
+        "Есть ли у Вас опыт обучения reward-моделей для агентских задач и формирования вознаграждений агента?"
+    )
+    assert res["intent"] == QuestionIntent.TECH_STACK
+    assert "загребущие" not in res["draft_reply"].lower()
+    assert "а вот потом задаёте вопросы" not in res["draft_reply"].lower()
+
+
+@pytest.mark.asyncio
+async def test_greedy_paws_mode_can_be_disabled_via_env(monkeypatch):
+    monkeypatch.setenv("GREEDY_PAWS_MODE", "false")
+    res = await _run("Какая у вас ожидаемая оплата труда?")
+    assert res["intent"] == QuestionIntent.SALARY
+    assert "а вот потом задаёте вопросы" not in res["draft_reply"].lower()

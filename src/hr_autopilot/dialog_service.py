@@ -1,3 +1,4 @@
+import os
 from collections import OrderedDict
 import random
 import time
@@ -8,8 +9,10 @@ import sys
 import hr_autopilot.graph as graph_mod
 from hr_autopilot.graph import (
     build_screening_graph,
+    clear_graph_caches,
     compress_portfolio_facts,
     load_profile,
+    is_greedy_paws_enabled,
 )
 from hr_autopilot.hh_parser import resolve_vacancy_from_message
 from hr_autopilot.portfolio_loader import fetch_portfolio_works
@@ -19,7 +22,7 @@ from hr_autopilot.dictionary import NEW_VACANCY_PATTERN
 
 MIN_CPS = 14.0
 MAX_CPS = 21.0
-MAX_TYPING_SECONDS = 28.0
+MAX_TYPING_SECONDS = 30.0
 DEFAULT_CACHE_MAXSIZE = 512
 DEFAULT_CACHE_TTL_SECONDS = 86_400.0
 
@@ -225,7 +228,7 @@ class ScreeningSessionManager:
         self._portfolio_cache.clear()
         self._facts_cache.clear()
         self._vacancy_cache.clear()
-        graph_mod.clear_graph_caches()
+        clear_graph_caches()
         dict_mod.clear_dictionary_caches()
 
     async def get_compressed_facts(
@@ -268,3 +271,14 @@ class ScreeningSessionManager:
             score += 1
 
         return max(2, min(5, score))
+
+    def toggle_greedy_paws(self) -> tuple[bool, str]:
+        new_state = not is_greedy_paws_enabled()
+        os.environ["GREEDY_PAWS_MODE"] = "true" if new_state else "false"
+        status_text = (
+            "🐾 Режим «Горящие глаза — загребущие лапки» ВКЛЮЧЁН (сначала деньги, потом вопросы!)."
+            if new_state
+            else "💼 Режим «Горящие глаза — загребущие лапки» ВЫКЛЮЧЕН (стандартный ответ по вилке)."
+        )
+        return new_state, status_text
+

@@ -340,3 +340,21 @@ async def test_cancel_watchdog_stops_pending_ping():
 
     assert task.cancelled()
     assert 888 not in tg_mod._watchdog_tasks
+
+
+@pytest.mark.asyncio
+async def test_paws_command_toggles_mode(monkeypatch):
+    monkeypatch.setenv("GREEDY_PAWS_MODE", "true")
+    replies: list[str] = []
+
+    class DummyEvent:
+        async def reply(self, text: str):
+            replies.append(text)
+
+    await tg_mod.on_toggle_paws_command(DummyEvent())
+    assert "ВЫКЛЮЧЕН" in replies[-1]
+    assert tg_mod.os.getenv("GREEDY_PAWS_MODE") == "false"
+
+    await tg_mod.on_toggle_paws_command(DummyEvent())
+    assert "ВКЛЮЧЁН" in replies[-1]
+    assert tg_mod.os.getenv("GREEDY_PAWS_MODE") == "true"

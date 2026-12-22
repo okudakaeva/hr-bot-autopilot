@@ -15,7 +15,7 @@ def test_resolve_ssl_verify_uses_custom_ca_bundle(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_max_bot_ignores_service_messages_without_sending(monkeypatch):
+async def test_max_ignores_service_messages_without_sending(monkeypatch):
     sent_calls: list[dict] = []
 
     class DummyClient:
@@ -36,7 +36,7 @@ async def test_max_bot_ignores_service_messages_without_sending(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_max_bot_reset_command_clears_memory(monkeypatch):
+async def test_max_reset_command_clears_memory(monkeypatch):
     sent_calls: list[dict] = []
     reset_chats: list[int] = []
 
@@ -61,7 +61,7 @@ async def test_max_bot_reset_command_clears_memory(monkeypatch):
     assert "сброшены" in sent_calls[0]["json"]["text"]
     
 @pytest.mark.asyncio
-async def test_max_bot_sends_audit_pair_and_autoexports(tmp_path, monkeypatch):
+async def test_max_sends_audit_pair_and_autoexports(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     sent_texts: list[str] = []
 
@@ -109,7 +109,7 @@ async def test_max_bot_sends_audit_pair_and_autoexports(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_path, monkeypatch):
+async def test_max_full_screening_chain_to_pair_close_export_and_menu_ignore(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     import hr_autopilot.graph as graph_mod
@@ -179,7 +179,7 @@ async def test_max_bot_full_screening_chain_to_pair_close_export_and_menu_ignore
     assert chat_id not in max_mod._watchdog_tasks
 
 @pytest.mark.asyncio
-async def test_max_bot_export_command_saves_log_and_replies(tmp_path, monkeypatch):
+async def test_max_export_command_saves_log_and_replies(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     sent_calls: list[dict] = []
 
@@ -254,7 +254,7 @@ async def test_max_cancel_watchdog_stops_pending_ping():
 
 
 @pytest.mark.asyncio
-async def test_max_bot_persists_stream_across_memory_restart_and_clears_on_close(tmp_path, monkeypatch):
+async def test_max_persists_stream_across_memory_restart_and_clears_on_close(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     sent_texts: list[str] = []
 
@@ -325,3 +325,28 @@ async def test_max_bot_persists_stream_across_memory_restart_and_clears_on_close
     assert "Опыт с Python 8 лет." in content
     assert "Сводка первичного скрининга:" in content
     assert not (tmp_path / "logs" / f"max_stream_{chat_id}.jsonl").exists()
+
+
+@pytest.mark.asyncio
+async def test_max_paws_command_toggles_mode(monkeypatch):
+    monkeypatch.setenv("GREEDY_PAWS_MODE", "true")
+    sent_texts: list[str] = []
+
+    class DummyClient:
+        async def post(self, url, **kwargs):
+            sent_texts.append(kwargs["json"]["text"])
+
+    update = {
+        "update_type": "message_created",
+        "message": {
+            "sender": {"is_bot": False},
+            "recipient": {"chat_id": 777},
+            "body": {"text": "/paws"},
+        },
+    }
+
+    await _process_update(DummyClient(), "fake-token", update)
+    assert "ВЫКЛЮЧЕН" in sent_texts[-1]
+
+    await _process_update(DummyClient(), "fake-token", update)
+    assert "ВКЛЮЧЁН" in sent_texts[-1]

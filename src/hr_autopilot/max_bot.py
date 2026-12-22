@@ -187,6 +187,17 @@ async def _process_update(client: httpx.AsyncClient, token: str, update: dict) -
             )
             return
 
+        if text.startswith("/paws"):
+            _, status_text = session_manager.toggle_greedy_paws()
+            await client.post(
+                f"{MAX_API_BASE}/messages",
+                headers={"Authorization": token},
+                params={"chat_id": chat_id},
+                json={"text": status_text},
+            )
+            print(f"⚙️ [MAX Команда /paws]: {status_text}")
+            return
+
         if NEW_VACANCY_PATTERN.search(text):
             _clear_max_stream(chat_id)
 

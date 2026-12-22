@@ -233,6 +233,13 @@ async def on_export_battle_log_command(event: events.NewMessage.Event) -> None:
     )
 
 
+@client.on(events.NewMessage(chats="me", pattern=r"^/paws\b"))
+async def on_toggle_paws_command(event: events.NewMessage.Event) -> None:
+    _, status_text = session_manager.toggle_greedy_paws()
+    print(f"⚙️ [Команда /paws]: {status_text}")
+    await event.reply(status_text)
+
+
 async def _main() -> None:
     enable_console_log("console_tg")
     print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")

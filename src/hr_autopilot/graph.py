@@ -13,6 +13,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import StateGraph, END
 from hr_autopilot.dictionary import (
     EVASION_PATTERN,
+    CANDIDATE_QUESTION_PATTERNS,
     IGNORE_PATTERN,
     BOT_CLOSING_PATTERN,
     INTENT_PATTERNS,
@@ -27,6 +28,7 @@ from hr_autopilot.dictionary import (
     NEW_VACANCY_PATTERN,
     NON_QUESTION_PROMPT_PATTERN,
     INTERNAL_IDENTIFIER_PATTERN,
+    GREEDY_PAWS_PATTERN,
     load_slang_dictionary,
     load_tech_stack_pattern,
 )
@@ -61,6 +63,11 @@ DEFAULT_LLM_BASE_URL = "https://foundation-models.api.cloud.ru/v1"
 DEFAULT_LLM_MODEL = "GigaChat/GigaChat-4-708B-A41"
 
 load_dotenv()
+
+
+def is_greedy_paws_enabled() -> bool:
+    return os.getenv("GREEDY_PAWS_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+
 
 async def _chat_completion(
     system_prompt: str,
@@ -612,6 +619,22 @@ def classify_node(state: AgentState) -> dict:
             is_stuffiness,
         )
 
+    if (
+        is_greedy_paws_enabled()
+        and GREEDY_PAWS_PATTERN.search(text)
+        and not any(re.search(p, text, re.IGNORECASE) for p in CANDIDATE_QUESTION_PATTERNS)
+        and not re.search(r"\breward\b", text, re.IGNORECASE)
+    ):
+        new_total = total_questions + max(1, raw_q)
+        is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
+        return _classify_patch(
+            QuestionIntent.SALARY,
+            evasion_count,
+            new_total,
+            cq_rounds,
+            is_stuffiness,
+        )
+
     detected_intent: QuestionIntent | None = None
     for intent, pattern in INTENT_PATTERNS:
         active_pattern = load_tech_stack_pattern() if intent == QuestionIntent.TECH_STACK else pattern
@@ -811,6 +834,18 @@ async def draft_node(state: AgentState) -> dict:
     profile = state["profile"]
     facts = state["context_facts"]
     rev = state.get("revision_count", 0)
+
+    if intent == QuestionIntent.SALARY and is_greedy_paws_enabled():
+        paws_template = _get_prompt_text(
+            "greedy_paws_reply",
+            "Начнём с того, что вы щас мне платите {salary_expectation_net}, "
+            "потом платите ежемесячно на руки {salary_expectation_net}, а вот потом задаёте вопросы.",
+        )
+        paws_reply = paws_template.format(
+            salary_expectation_net=profile.get("salary_expectation_net", ""),
+            work_format=profile.get("work_format", ""),
+        )
+        return {"draft_reply": _humanize_text(paws_reply), "revision_count": rev + 1, "audit_reply": ""}
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD) and facts:
         closing_line = _get_prompt_text(

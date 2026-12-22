@@ -148,7 +148,7 @@ async def test_session_manager_caches_vacancy_and_respects_attempt_limit(monkeyp
 def test_estimate_human_delays_bounds():
     read_d, type_d = estimate_human_delays(question_len=120, reply_len=180)
     assert 1.8 <= read_d <= 7.5
-    assert 2.5 <= type_d <= 28.0
+    assert 2.5 <= type_d <= 30.0
 
 
 @pytest.mark.asyncio
