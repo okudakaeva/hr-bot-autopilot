@@ -240,7 +240,7 @@ async def test_ignore_intent_returns_empty_reply_for_service_notices():
     assert res["draft_reply"] == ""
     assert res["passed_guardrails"] is True
 
-    closed = await _run("Диалог по вакансии завершился, ваш отклик уже у рекрутера.")
+    closed = await _run("Спасибо за обратную связь! Оценка учтена.")
     assert closed["intent"] == QuestionIntent.IGNORE
     assert closed["draft_reply"] == ""
 
@@ -769,3 +769,39 @@ def test_humanize_text_unwraps_markdown_links_to_raw_url():
     raw = "Подробнее в репозитории [breathe-rhythm](https://github.com)."
     cleaned = _humanize_text(raw)
     assert cleaned == "Подробнее в репозитории https://github.com."
+
+
+@pytest.mark.asyncio
+async def test_bot_closing_phrase_triggers_closing_audit_before_session_closed():
+    graph = build_screening_graph()
+    tid = "bot-early-close-thread"
+
+    await _run("Расскажите про ваш опыт с Python?", graph=graph, thread_id=tid)
+    closing = await _run(
+        "Спасибо за интервью! Я передам ваше резюме рекрутеру.",
+        graph=graph,
+        thread_id=tid,
+    )
+    assert closing["intent"] == QuestionIntent.CLOSING_AUDIT
+    assert closing["session_closed"] is True
+    assert "Сводка первичного скрининга:" in closing["audit_reply"]
+
+    tail = await _run("Пожалуйста, оцените мою работу!", graph=graph, thread_id=tid)
+    assert tail["intent"] == QuestionIntent.IGNORE
+
+
+def test_guardrails_ignores_shared_github_domain_in_5grams():
+    state: graph_mod.AgentState = {
+        "intent": QuestionIntent.TECH_STACK,
+        "draft_reply": (
+            "Надёжность графа и контракты Pydantic v2 проверены в коде: "
+            "https://github.com"
+        ),
+        "dialog_history": [
+            "HR: Расскажите про стек?",
+            "Кандидат: Автоматический контроль строгих контрактов в CI выкатывала здесь: https://github.com",
+        ],
+        "profile": {},
+    }
+    res = graph_mod.guardrails_node(state)
+    assert res["passed_guardrails"] is True

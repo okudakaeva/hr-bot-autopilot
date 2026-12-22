@@ -14,6 +14,7 @@ from langgraph.graph import StateGraph, END
 from hr_autopilot.dictionary import (
     EVASION_PATTERN,
     IGNORE_PATTERN,
+    BOT_CLOSING_PATTERN,
     INTENT_PATTERNS,
     KEYBOARD_WHITELIST,
     PROFANITY_PATTERN,
@@ -547,7 +548,7 @@ async def compress_portfolio_facts(
             return []
         parsed = json.loads(json_match.group(0))
         extracted = (
-            [str(item).strip() for item in parsed if str(item).strip()][:10]
+            [str(item).strip() for item in parsed if str(item).strip()][:15]
             if isinstance(parsed, list)
             else []
         )
@@ -575,6 +576,15 @@ def classify_node(state: AgentState) -> dict:
         total_questions = 0
         cq_rounds = 0
         stuffiness_detected = False
+    elif not session_closed and BOT_CLOSING_PATTERN.search(text):
+        is_stuffiness = stuffiness_detected or (total_questions > TECH_QUIZ_THRESHOLD)
+        return _classify_patch(
+            QuestionIntent.TECH_QUIZ_OVERLOAD if is_stuffiness else QuestionIntent.CLOSING_AUDIT,
+            evasion_count,
+            total_questions,
+            cq_rounds,
+            is_stuffiness,
+        )
     elif session_closed or IGNORE_PATTERN.search(text):
         return _classify_patch(
             QuestionIntent.IGNORE,
@@ -746,7 +756,8 @@ def retrieve_node(state: AgentState) -> dict:
 
     if is_ai_context and motivation_pitch:
         motivation_facts = [
-            "Ответь с лёгкой профессиональной самоиронией, используя идею ниже. НЕ перечисляй сейчас весь стек библиотек и НЕ вставляй ссылки на GitHub — прибереги их для технических вопросов.",
+            "Ответь живым деловым тоном с лёгкой улыбкой, используя идею ниже (не пиши в тексте слово «Самоирония:»). "
+            "НЕ перечисляй сейчас весь стек библиотек и НЕ вставляй ссылки на GitHub — прибереги их для технических вопросов.",
             motivation_pitch,
         ]
     else:
@@ -915,12 +926,13 @@ def guardrails_node(state: AgentState) -> dict:
             }
 
     if last_candidate_turns:
-        norm_reply = re.sub(r"[^\wа-яё\s]", " ", reply.lower())
+        no_url_reply = URL_MASK_PATTERN.sub(" ", reply)
+        norm_reply = re.sub(r"[^\wа-яё\s]", " ", no_url_reply.lower())
         reply_words = [w for w in norm_reply.split() if len(w) > 2]
         if len(reply_words) >= 5:
             reply_ngrams = {" ".join(reply_words[i : i + 5]) for i in range(len(reply_words) - 4)}
             for turn in last_candidate_turns:
-                past_text = turn.partition(":")[2].strip()
+                past_text = URL_MASK_PATTERN.sub(" ", turn.partition(":")[2].strip())
                 norm_past = re.sub(r"[^\wа-яё\s]", " ", past_text.lower())
                 past_words = [w for w in norm_past.split() if len(w) > 2]
                 past_ngrams = {" ".join(past_words[i : i + 5]) for i in range(len(past_words) - 4)}
