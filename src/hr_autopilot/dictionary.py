@@ -130,7 +130,7 @@ INTENT_PATTERNS: tuple[tuple[QuestionIntent, re.Pattern[str]], ...] = (
 COURTESY_QUESTION_PATTERNS: tuple[str, ...] = (
     r"удобно\s+прямо\s+сейчас",
     r"готовы\s+продолжить",
-    r"чем\s+(?:вас\s+)?заинтересовал\w*\s+(?:данная|эта|наша)\s+вакансия",
+    r"чем\s+(?:вас\s+)?заинтересовал\w*\s+(?:данная|эта|наша)\s+(?:вакансия|позиция)",
     *CANDIDATE_QUESTION_PATTERNS,
 )
 
