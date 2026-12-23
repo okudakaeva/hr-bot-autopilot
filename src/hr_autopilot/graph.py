@@ -801,7 +801,7 @@ def build_donkey_receipt(
         if matched:
             label = cfg.get("label", key)
             formatted_amt = f"{amount:,}".replace(",", " ")
-            applied_lines.append(f"• + {label}: +{formatted_amt} руб.")
+            applied_lines.append(f"{label}: +{formatted_amt} руб.")
             extra_total += amount
 
     if extra_total == 0:
@@ -818,10 +818,10 @@ def build_donkey_receipt(
     receipt_lines = [
         "",
         "🧾 ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА (Итоговая смета):",
-        f"• Базовая ставка (основной профиль): {base_fmt} руб.",
+        f"Базовая ставка (основной профиль): {base_fmt} руб.",
         *applied_lines,
         "-----------------------------------------",
-        f"💰 ИТОГО НА РУКИ: от {total_fmt} руб. / мес.{format_suffix}",
+        f"ИТОГО НА РУКИ: от {total_fmt} руб. / мес.{format_suffix}",
     ]
     return "\n".join(receipt_lines), extra_total
 
