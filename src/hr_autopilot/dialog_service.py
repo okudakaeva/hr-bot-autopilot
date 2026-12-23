@@ -230,6 +230,7 @@ class ScreeningSessionManager:
         self._vacancy_cache.clear()
         clear_graph_caches()
         dict_mod.clear_dictionary_caches()
+        self.profile = load_profile()
 
     async def get_compressed_facts(
         self,

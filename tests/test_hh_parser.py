@@ -48,7 +48,7 @@ def test_parse_vacancy_html_extracts_all_fields():
             "id": "140165668",
             "name": "Senior AI / Prompt Engineer (ядро команды Agentic Platform)",
             "company": {"name": "СБЕР"},
-            "compensation": {"name": "от 350 000 ₽"},
+            "compensation": {"name": "от 350 000 руб."},
             "workExperience": {"name": "3–6 лет"},
             "workSchedule": {"name": "Гибрид / Удалённо"},
             "keySkills": [{"name": "Python"}, {"name": "LLM"}, {"name": "LangGraph"}],

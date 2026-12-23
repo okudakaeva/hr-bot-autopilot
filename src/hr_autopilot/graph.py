@@ -736,10 +736,14 @@ def _is_hr_question_repeated(current_q: str, dialog_history: list[str], threshol
 
 
 def _detect_remote_status(dialog_history: list[str]) -> str:
-    hr_text = " ".join(h.partition(":")[2] for h in dialog_history if h.startswith("HR:"))
-    if HR_OFFICE_ONLY_PATTERN.search(hr_text):
+    hr_turns = [h.partition(":")[2] for h in dialog_history if h.startswith("HR:")]
+    last_hr = hr_turns[-1] if hr_turns else ""
+    has_choice = bool(re.search(r"(?:на\s+выбор|или\s+удалён|или\s+удален)", last_hr, re.IGNORECASE))
+    if HR_OFFICE_ONLY_PATTERN.search(last_hr) or (
+        not has_choice and re.search(r"\bгибрид\w*", last_hr, re.IGNORECASE)
+    ):
         return "office_only"
-    if HR_REMOTE_MENTION_PATTERN.search(hr_text):
+    if HR_REMOTE_MENTION_PATTERN.search(last_hr) and "?" not in last_hr:
         return "remote_confirmed"
     return "remote_unclear"
 
@@ -768,10 +772,11 @@ def build_donkey_receipt(
 
     hr_questions = " ".join(
         h.partition(":")[2] for h in dialog_history if h.startswith("HR:")
-    ).lower()
-    scan_corpus = f"{hr_questions} {vacancy_context.lower()}"
+    )
+    scan_corpus = f"{hr_questions} {vacancy_context}"
 
-    role_scope = f"{active_role_title} {profile.get('target_role', '')}".lower()
+    first_vac_line = next((line for line in vacancy_context.splitlines() if line.strip()), "")
+    role_scope = f"{active_role_title} {first_vac_line} {profile.get('target_role', '')}".lower()
 
     applied_lines: list[str] = []
     extra_total = 0
@@ -788,13 +793,15 @@ def build_donkey_receipt(
             continue
 
         is_penalty = bool(cfg.get("always_apply_on_audit", False))
-        keywords = [kw.lower() for kw in cfg.get("keywords", [])]
-        matched = is_penalty or any(kw in scan_corpus for kw in keywords)
+        keywords = [str(kw) for kw in cfg.get("keywords", []) if kw]
+        matched = is_penalty or any(
+            re.search(kw, scan_corpus, flags=re.IGNORECASE) for kw in keywords
+        )
 
         if matched:
             label = cfg.get("label", key)
             formatted_amt = f"{amount:,}".replace(",", " ")
-            applied_lines.append(f"• + {label}: +{formatted_amt} ₽")
+            applied_lines.append(f"• + {label}: +{formatted_amt} руб.")
             extra_total += amount
 
     if extra_total == 0:
@@ -811,10 +818,10 @@ def build_donkey_receipt(
     receipt_lines = [
         "",
         "🧾 ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА (Итоговая смета):",
-        f"• Базовая ставка (основной профиль): {base_fmt} ₽",
+        f"• Базовая ставка (основной профиль): {base_fmt} руб.",
         *applied_lines,
         "-----------------------------------------",
-        f"💰 ИТОГО НА РУКИ: от {total_fmt} ₽ / мес.{format_suffix}",
+        f"💰 ИТОГО НА РУКИ: от {total_fmt} руб. / мес.{format_suffix}",
     ]
     return "\n".join(receipt_lines), extra_total
 

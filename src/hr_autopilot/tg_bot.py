@@ -243,11 +243,19 @@ async def on_toggle_paws_command(event: events.NewMessage.Event) -> None:
 async def _main() -> None:
     enable_console_log("console_tg")
     print(f"🤖 HR-Bot Autopilot запущен (TARGET=@{TARGET_BOT}, AUTO_SEND={AUTO_SEND})...")
-    await client.start()
     try:
-        await client.run_until_disconnected()
+        while True:
+            try:
+                if not client.is_connected():
+                    await client.start()
+                await client.run_until_disconnected()
+                break
+            except (ConnectionError, OSError) as exc:
+                print(f"⚠️ [Сеть] Потеряно соединение с Telegram ({type(exc).__name__}: {exc}). Повтор через 15с...")
+                await asyncio.sleep(15)
     finally:
-        await client.disconnect()
+        if client.is_connected():
+            await client.disconnect()
 
 
 if __name__ == "__main__":

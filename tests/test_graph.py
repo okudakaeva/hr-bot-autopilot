@@ -940,10 +940,10 @@ def test_donkey_receipt_adds_surcharges_on_audit(monkeypatch):
     res = retrieve_node(state)
     audit = res["context_facts"][0]
     assert "ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА" in audit
-    assert "+60 000 ₽" in audit
-    assert "+80 000 ₽" in audit
-    assert "+20 000 ₽" in audit
-    assert "от 260 000 ₽ / мес. (Только удалённый формат работы (ТК РФ))" in audit
+    assert "+60 000 руб." in audit
+    assert "+80 000 руб." in audit
+    assert "+20 000 руб." in audit
+    assert "от 260 000 руб. / мес. (Только удалённый формат работы (ТК РФ))" in audit
 
 
 def test_donkey_receipt_falls_back_to_salary_when_no_extras(monkeypatch):
