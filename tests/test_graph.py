@@ -2,7 +2,14 @@ import uuid
 import pytest
 import asyncio
 import hr_autopilot.graph as graph_mod
-from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text, _build_diagnostic_audit, retrieve_node, draft_node
+from hr_autopilot.graph import (
+    build_screening_graph,
+    load_profile,
+    _humanize_text,
+    _build_diagnostic_audit,
+    retrieve_node,
+    draft_node,
+)
 from hr_autopilot.schemas import QuestionIntent
 import hr_autopilot.dictionary as dict_mod
 
@@ -885,3 +892,93 @@ async def test_closing_epilogue_respects_confirmed_remote():
     reply = res["draft_reply"]
     assert "только офис или гибрид" not in reply
     assert "подтвердили только на словах" in reply
+
+
+def _sample_donkey_profile() -> dict:
+    return {
+        "work_format": "Только удалённый формат работы (ТК РФ). Работаю из города Энска.",
+        "salary_expectation_net": "100 000 – 150 000 руб. на руки",
+        "donkey_rates": {
+            "frontend": {
+                "label": "Frontend / UI-доделки и вёрстка",
+                "amount": 60000,
+                "exclude_role_tokens": ["frontend", "фронтенд"],
+                "keywords": ["react", "верстк"],
+            },
+            "devops": {
+                "label": "DevOps / CI/CD с нуля",
+                "amount": 80000,
+                "exclude_role_tokens": ["devops"],
+                "keywords": ["ci/cd", "депло"],
+            },
+            "black_box_penalty": {
+                "label": "Коэффициент «Чёрный ящик»",
+                "amount": 20000,
+                "always_apply_on_audit": True,
+                "exclude_role_tokens": [],
+                "keywords": [],
+            },
+        },
+    }
+
+
+def test_donkey_receipt_adds_surcharges_on_audit(monkeypatch):
+    monkeypatch.setenv("DONKEY_RECEIPT_MODE", "true")
+    state = {
+        "bot_message": "Спасибо за ответы!",
+        "intent": QuestionIntent.CLOSING_AUDIT,
+        "profile": _sample_donkey_profile(),
+        "total_questions": 5,
+        "evasion_count": 2,
+        "stuffiness_detected": False,
+        "dialog_history": [
+            "HR: Настраивали ли вы CI/CD с нуля и делали ли вёрстку на React?",
+            "Кандидат: Отвечаю по существу.",
+        ],
+        "vacancy_context": "Backend Python Developer",
+    }
+    res = retrieve_node(state)
+    audit = res["context_facts"][0]
+    assert "ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА" in audit
+    assert "+60 000 ₽" in audit
+    assert "+80 000 ₽" in audit
+    assert "+20 000 ₽" in audit
+    assert "от 260 000 ₽ / мес. (Только удалённый формат работы (ТК РФ))" in audit
+
+
+def test_donkey_receipt_falls_back_to_salary_when_no_extras(monkeypatch):
+    monkeypatch.setenv("DONKEY_RECEIPT_MODE", "true")
+    profile = _sample_donkey_profile()
+    del profile["donkey_rates"]["black_box_penalty"]
+    state = {
+        "bot_message": "Спасибо за ответы!",
+        "intent": QuestionIntent.CLOSING_AUDIT,
+        "profile": profile,
+        "total_questions": 4,
+        "evasion_count": 1,
+        "stuffiness_detected": False,
+        "dialog_history": ["HR: Расскажите про ваш опыт в Python."],
+        "vacancy_context": "Python Developer",
+    }
+    res = retrieve_node(state)
+    audit = res["context_facts"][0]
+    assert "ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА" not in audit
+    assert "Ожидания кандидата на руки: 100 000 – 150 000 руб. на руки." in audit
+
+
+def test_donkey_receipt_disabled_omits_salary_from_audit(monkeypatch):
+    monkeypatch.setenv("DONKEY_RECEIPT_MODE", "false")
+    state = {
+        "bot_message": "Спасибо за ответы!",
+        "intent": QuestionIntent.CLOSING_AUDIT,
+        "profile": _sample_donkey_profile(),
+        "total_questions": 5,
+        "evasion_count": 2,
+        "stuffiness_detected": False,
+        "dialog_history": ["HR: Настраивали ли вы CI/CD с нуля?"],
+        "vacancy_context": "Python Developer",
+    }
+    res = retrieve_node(state)
+    audit = res["context_facts"][0]
+    assert "ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА" not in audit
+    assert "Ожидания кандидата на руки" not in audit

@@ -76,6 +76,9 @@ def is_greedy_paws_enabled() -> bool:
 def is_figure_it_out_mode_enabled() -> bool:
     return os.getenv("FIGURE_IT_OUT_ON_SITE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
 
+def is_donkey_receipt_mode_enabled() -> bool:
+    return os.getenv("DONKEY_RECEIPT_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+
 
 async def _chat_completion(
     system_prompt: str,
@@ -222,6 +225,9 @@ def _build_diagnostic_audit(
     total_questions: int,
     evasion_count: int,
     stuffiness_detected: bool,
+    profile: dict | None = None,
+    dialog_history: list[str] | None = None,
+    vacancy_context: str = "",
 ) -> str:
     stuffiness_text = _get_prompt_text(
         "stuffiness_diagnosis",
@@ -262,6 +268,20 @@ def _build_diagnostic_audit(
     ]
     if stuffiness_detected:
         lines.append(f"- {stuffiness_text}")
+
+    if is_donkey_receipt_mode_enabled() and profile:
+        receipt_text, extra_total = build_donkey_receipt(
+            profile=profile,
+            dialog_history=dialog_history or [],
+            vacancy_context=vacancy_context,
+        )
+        if extra_total > 0 and receipt_text:
+            lines.append(receipt_text)
+        else:
+            salary_net = str(profile.get("salary_expectation_net", "")).strip()
+            if salary_net:
+                lines.append(f"- Ожидания кандидата на руки: {salary_net}.")
+
     return "\n".join(lines)
 
 
@@ -724,6 +744,81 @@ def _detect_remote_status(dialog_history: list[str]) -> str:
     return "remote_unclear"
 
 
+def _parse_base_salary_net(salary_str: str) -> int:
+    if not salary_str:
+        return 0
+    first_part = re.split(r"[–—-]", salary_str, maxsplit=1)[0]
+    digits = re.sub(r"\D", "", first_part)
+    return int(digits) if digits else 0
+
+
+def build_donkey_receipt(
+    profile: dict,
+    dialog_history: list[str],
+    vacancy_context: str = "",
+    active_role_title: str = "",
+) -> tuple[str, int]:
+    rates: dict = profile.get("donkey_rates") or {}
+    if not rates:
+        return "", 0
+
+    base_salary = _parse_base_salary_net(profile.get("salary_expectation_net", ""))
+    if base_salary <= 0:
+        return "", 0
+
+    hr_questions = " ".join(
+        h.partition(":")[2] for h in dialog_history if h.startswith("HR:")
+    ).lower()
+    scan_corpus = f"{hr_questions} {vacancy_context.lower()}"
+
+    role_scope = f"{active_role_title} {profile.get('target_role', '')}".lower()
+
+    applied_lines: list[str] = []
+    extra_total = 0
+
+    for key, cfg in rates.items():
+        if not isinstance(cfg, dict):
+            continue
+        amount = int(cfg.get("amount", 0))
+        if amount <= 0:
+            continue
+
+        exclude_tokens = [t.lower() for t in cfg.get("exclude_role_tokens", [])]
+        if exclude_tokens and any(tok in role_scope for tok in exclude_tokens):
+            continue
+
+        is_penalty = bool(cfg.get("always_apply_on_audit", False))
+        keywords = [kw.lower() for kw in cfg.get("keywords", [])]
+        matched = is_penalty or any(kw in scan_corpus for kw in keywords)
+
+        if matched:
+            label = cfg.get("label", key)
+            formatted_amt = f"{amount:,}".replace(",", " ")
+            applied_lines.append(f"• + {label}: +{formatted_amt} ₽")
+            extra_total += amount
+
+    if extra_total == 0:
+        return "", 0
+
+    total_salary = base_salary + extra_total
+    base_fmt = f"{base_salary:,}".replace(",", " ")
+    total_fmt = f"{total_salary:,}".replace(",", " ")
+
+    work_format = str(profile.get("work_format", "")).strip()
+    short_format = work_format.split(".")[0].strip() if work_format else ""
+    format_suffix = f" ({short_format})" if short_format else ""
+
+    receipt_lines = [
+        "",
+        "🧾 ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА (Итоговая смета):",
+        f"• Базовая ставка (основной профиль): {base_fmt} ₽",
+        *applied_lines,
+        "-----------------------------------------",
+        f"💰 ИТОГО НА РУКИ: от {total_fmt} ₽ / мес.{format_suffix}",
+    ]
+    return "\n".join(receipt_lines), extra_total
+
+
 def retrieve_node(state: AgentState) -> dict:
     profile = state["profile"]
     intent = state["intent"]
@@ -739,6 +834,9 @@ def retrieve_node(state: AgentState) -> dict:
             total_questions=total_questions,
             evasion_count=evasion_count,
             stuffiness_detected=stuffiness_detected or intent == QuestionIntent.TECH_QUIZ_OVERLOAD,
+            profile=profile,
+            dialog_history=state.get("dialog_history", []),
+            vacancy_context=state.get("vacancy_context", ""),
         )
         return {"context_facts": [audit_text]}
 
@@ -956,6 +1054,9 @@ async def draft_node(state: AgentState) -> dict:
         total_questions=state.get("total_questions", 1),
         evasion_count=state.get("evasion_count", 0),
         stuffiness_detected=state.get("stuffiness_detected", False),
+        profile=profile,
+        dialog_history=state.get("dialog_history", []),
+        vacancy_context=state.get("vacancy_context", ""),
     )
 
     unknown = _get_prompt_text("unknown")
@@ -1083,6 +1184,9 @@ def commit_turn_node(state: AgentState) -> dict:
                 total_questions=state.get("total_questions", 1),
                 evasion_count=state.get("evasion_count", 0),
                 stuffiness_detected=state.get("stuffiness_detected", False),
+                profile=profile,
+                dialog_history=state.get("dialog_history", []),
+                vacancy_context=state.get("vacancy_context", ""),
             )
         )
     else:

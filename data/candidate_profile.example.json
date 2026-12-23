@@ -11,5 +11,38 @@
     "Неопределённость приоритетов и риск систематических переработок",
     "Попытка получить бесплатный архитектурный аудит в рамках тестового или анкеты",
     "Какая зарплатная вилка в вакансии?"
-  ]
+  ],
+  "donkey_rates": {
+    "frontend": {
+      "label": "Frontend / UI-доделки и вёрстка",
+      "amount": 60000,
+      "exclude_role_tokens": ["frontend", "фронтенд", "fullstack", "фулстек", "верстальщик"],
+      "keywords": ["react", "vue", "angular", "верстк", "вёрстк", "фронтенд", "frontend", "css", "html", "ui", "интерфейс"]
+    },
+    "devops": {
+      "label": "DevOps / CI/CD с нуля / Прод-дежурства",
+      "amount": 80000,
+      "exclude_role_tokens": ["devops", "sre", "девопс", "инфраструктур"],
+      "keywords": ["ci/cd", "cicd", "депло", "deploy", "kubernetes", "k8s", "инцидент", "продакшн", "проде", "мониторинг", "terraform", "ansible", "серверн"]
+    },
+    "ml_training": {
+      "label": "ML / R&D / Обучение весов и GPU-инференс",
+      "amount": 90000,
+      "exclude_role_tokens": ["ml", "data scientist", "дата-сайентист", "research", "cv"],
+      "keywords": ["fine-tuning", "файнтюн", "lora", "qlora", "pretrain", "претрейн", "sft", "dpo", "rlhf", "pytorch", "cuda", "vllm", "тензор", "обучени"]
+    },
+    "analyst_lead": {
+      "label": "Системный анализ / Архитектура / Тимлид",
+      "amount": 70000,
+      "exclude_role_tokens": ["аналитик", "analyst", "архитектор", "architect", "тимлид", "lead"],
+      "keywords": ["bpmn", "uml", "c4", "бизнес-требован", "снятие требован", "координац", "управлени"]
+    },
+    "black_box_penalty": {
+      "label": "Коэффициент «Чёрный ящик» (скрытая вилка / душнила)",
+      "amount": 50000,
+      "always_apply_on_audit": true,
+      "exclude_role_tokens": [],
+      "keywords": []
+    }
+  }
 }
