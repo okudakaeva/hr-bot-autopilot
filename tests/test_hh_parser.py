@@ -9,6 +9,7 @@ from hr_autopilot.hh_parser import (
     extract_vacancy_id_from_text,
     parse_vacancy_html,
     resolve_vacancy_from_message,
+    extract_training_perk,
 )
 
 @pytest.fixture(autouse=True)
@@ -263,3 +264,12 @@ async def test_session_manager_reloads_vacancy_context_on_new_vacancy_message(mo
     )
     assert "Data Scientist" in r2["vacancy_context"]
     assert resolved_titles == ["AI Engineer", "Data Scientist"]
+
+
+def test_extract_training_perk():
+    desc = "Условия: ДМС, более 400 образовательных программ СберУниверситета для развития, спортзал."
+    perk = extract_training_perk(desc)
+    assert "СберУниверситета" in perk
+
+    vac = VacancyData(id="1", title="CV Engineer", company="Сбер", training_perk=perk)
+    assert "Обучение: " in vac.to_context()

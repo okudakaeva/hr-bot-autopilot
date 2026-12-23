@@ -2,7 +2,7 @@ import uuid
 import pytest
 import asyncio
 import hr_autopilot.graph as graph_mod
-from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text, _build_diagnostic_audit
+from hr_autopilot.graph import build_screening_graph, load_profile, _humanize_text, _build_diagnostic_audit, retrieve_node, draft_node
 from hr_autopilot.schemas import QuestionIntent
 import hr_autopilot.dictionary as dict_mod
 
@@ -835,3 +835,53 @@ async def test_greedy_paws_mode_can_be_disabled_via_env(monkeypatch):
     res = await _run("Какая у вас ожидаемая оплата труда?")
     assert res["intent"] == QuestionIntent.SALARY
     assert "а вот потом задаёте вопросы" not in res["draft_reply"].lower()
+
+def test_figure_it_out_mode_can_be_disabled_via_env(monkeypatch):
+    monkeypatch.setenv("FIGURE_IT_OUT_ON_SITE_MODE", "false")
+    state = {
+        "bot_message": "Был ли у вас опыт обучения VLM моделей на больших данных?",
+        "intent": QuestionIntent.TECH_STACK,
+        "profile": {"portfolio_profile": "https://github.com"},
+        "vacancy_context": "Вакансия: CV Engineer\nОбучение: программы СберУниверситета",
+        "dialog_history": [
+            "HR: Расскажите, пожалуйста, про ваш опыт работы с VLM моделями.",
+            "Кандидат: Моя экспертиза связана с прикладной архитектурой систем.",
+        ],
+    }
+    res = retrieve_node(state)
+    assert not any("ПОВТОРНЫЙ ВОПРОС HR-БОТА" in f for f in res["context_facts"])
+
+
+def test_repeat_question_break_injects_training_hint():
+    state = {
+        "bot_message": "Был ли у вас опыт обучения VLM моделей на больших данных?",
+        "intent": QuestionIntent.TECH_STACK,
+        "profile": {"portfolio_profile": "https://github.com"},
+        "vacancy_context": "Вакансия: CV Engineer\nОбучение: программы СберУниверситета для развития",
+        "dialog_history": [
+            "HR: Расскажите, пожалуйста, про ваш опыт работы с VLM моделями.",
+            "Кандидат: Моя экспертиза связана с прикладной архитектурой систем.",
+        ],
+    }
+    res = retrieve_node(state)
+    facts = res["context_facts"]
+    assert any("ПОВТОРНЫЙ ВОПРОС HR-БОТА" in f for f in facts)
+    assert any("СберУниверситета" in f for f in facts)
+
+
+@pytest.mark.asyncio
+async def test_closing_epilogue_respects_confirmed_remote():
+    state = {
+        "bot_message": "Спасибо за интервью!",
+        "intent": QuestionIntent.TECH_QUIZ_OVERLOAD,
+        "profile": {},
+        "context_facts": ["Сводка первичного скрининга..."],
+        "dialog_history": [
+            "HR: Формат работы — офис, гибрид или удалёнка на выбор в РФ.",
+            "Кандидат: Понятно.",
+        ],
+    }
+    res = await draft_node(state)
+    reply = res["draft_reply"]
+    assert "только офис или гибрид" not in reply
+    assert "подтвердили только на словах" in reply

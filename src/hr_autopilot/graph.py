@@ -1,3 +1,4 @@
+import difflib
 from functools import lru_cache
 import json
 import os
@@ -29,6 +30,9 @@ from hr_autopilot.dictionary import (
     NON_QUESTION_PROMPT_PATTERN,
     INTERNAL_IDENTIFIER_PATTERN,
     GREEDY_PAWS_PATTERN,
+    HR_REMOTE_MENTION_PATTERN,
+    HR_OFFICE_ONLY_PATTERN,
+    HR_FILLER_STRIP_PATTERN,
     load_slang_dictionary,
     load_tech_stack_pattern,
 )
@@ -67,6 +71,10 @@ load_dotenv()
 
 def is_greedy_paws_enabled() -> bool:
     return os.getenv("GREEDY_PAWS_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_figure_it_out_mode_enabled() -> bool:
+    return os.getenv("FIGURE_IT_OUT_ON_SITE_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
 
 
 async def _chat_completion(
@@ -685,6 +693,37 @@ def classify_node(state: AgentState) -> dict:
     )
 
 
+def _is_hr_question_repeated(current_q: str, dialog_history: list[str], threshold: float = 0.55) -> bool:
+    hr_turns = [h.partition(":")[2].strip() for h in dialog_history if h.startswith("HR:")]
+    if not hr_turns:
+        return False
+
+    def _norm(text: str) -> str:
+        t = HR_FILLER_STRIP_PATTERN.sub("", text.lower())
+        return re.sub(r"[^a-zа-яё0-9\s]", " ", t).strip()
+
+    norm_curr = _norm(current_q)
+    curr_terms = set(re.findall(r"[a-z]{2,}", norm_curr))
+
+    for prev_q in hr_turns[-2:]:
+        norm_prev = _norm(prev_q)
+        if difflib.SequenceMatcher(None, norm_curr, norm_prev).ratio() >= threshold:
+            return True
+        prev_terms = set(re.findall(r"[a-z]{2,}", norm_prev))
+        if curr_terms and curr_terms == prev_terms:
+            return True
+    return False
+
+
+def _detect_remote_status(dialog_history: list[str]) -> str:
+    hr_text = " ".join(h.partition(":")[2] for h in dialog_history if h.startswith("HR:"))
+    if HR_OFFICE_ONLY_PATTERN.search(hr_text):
+        return "office_only"
+    if HR_REMOTE_MENTION_PATTERN.search(hr_text):
+        return "remote_confirmed"
+    return "remote_unclear"
+
+
 def retrieve_node(state: AgentState) -> dict:
     profile = state["profile"]
     intent = state["intent"]
@@ -753,6 +792,29 @@ def retrieve_node(state: AgentState) -> dict:
             "НЕ упоминай технический стек, архитектуру и ссылки на портфолио — говори только об условиях работы.",
         )
 
+    is_repeat_q = (
+        is_figure_it_out_mode_enabled()
+        and _is_hr_question_repeated(state["bot_message"], state.get("dialog_history", []))
+    )
+    repeat_hint = ""
+    if is_repeat_q:
+        training_match = re.search(r"^Обучение:\s*(.+)$", state.get("vacancy_context", ""), re.MULTILINE)
+        training_ref = (
+            f"сошлись на указанное в вакансии обучение («{training_match.group(1).strip()}»)"
+            if training_match
+            else "предложи дообучение на рабочем месте под пайплайны команды"
+        )
+        raw_repeat_hint = _get_prompt_text(
+            "repeat_question_hint",
+            (
+                "ВНИМАНИЕ — ПОВТОРНЫЙ ВОПРОС HR-БОТА: Бот уже задавал этот вопрос, не ходи по кругу. "
+                "1) Коротко зафиксируй границу: отметь, что твой основной фокус — специализация из активного резюме, "
+                "а нюансы смежных задач предметнее обсудить на техническом интервью с командой. "
+                "2) Переведи в конструктив: готовых специалистов под все узкие требования на рынке единицы, поэтому {training_ref}."
+            ),
+        )
+        repeat_hint = raw_repeat_hint.format(training_ref=training_ref)
+
     tech_grounding_hint = _get_prompt_text(
         "tech_grounding_hint",
         (
@@ -765,6 +827,8 @@ def retrieve_node(state: AgentState) -> dict:
             "Не раскрывай, что переписку ведёт AI-агент."
         ),
     )
+
+    tech_facts = [repeat_hint, tech_grounding_hint, *work_facts] if repeat_hint else [tech_grounding_hint, *work_facts]
 
     motivation_pitch = _get_prompt_text("motivation_pitch").strip()
     full_context_lower = (
@@ -794,10 +858,7 @@ def retrieve_node(state: AgentState) -> dict:
         QuestionIntent.SALARY: [profile.get("salary_expectation_net", ""), profile.get("work_format", "")],
         QuestionIntent.MOTIVATION: motivation_facts,
         QuestionIntent.FORMAL_CHECK: [profile.get("education", ""), *work_facts[:1]],
-        QuestionIntent.TECH_STACK: [
-            tech_grounding_hint,
-            *work_facts,
-        ],
+        QuestionIntent.TECH_STACK: tech_facts,
         QuestionIntent.CANDIDATE_QUESTIONS: probe_facts,
         QuestionIntent.UNKNOWN: [
             tech_grounding_hint,
@@ -848,9 +909,24 @@ async def draft_node(state: AgentState) -> dict:
         return {"draft_reply": _humanize_text(paws_reply), "revision_count": rev + 1, "audit_reply": ""}
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD) and facts:
-        closing_line = _get_prompt_text(
+        remote_status = _detect_remote_status(state.get("dialog_history", []))
+        if remote_status == "remote_confirmed":
+            format_note = "удалёнку формально подтвердили только на словах без деталей по команде"
+        elif remote_status == "office_only":
+            format_note = "формат предполагает только офис или гибрид, ведь главное — отсиживание часов в офисе, а не навыки специалиста"
+        else:
+            format_note = "реальный формат удалённой работы так и не подтвердили"
+
+        epilogue_template = _get_prompt_text(
             "epilogue",
-            "Понятно, достоверных сведений по ключевым условиям работы на этом этапе нет. Вопросов больше нет, всего доброго.",
+            "Понятно: по ключевым условиям труда, оплате и процессам работы команды информации у вас нет, а {format_note}. "
+            "Получается односторонний «чёрный ящик»: от кандидата на входе требуют подробный разбор стека, но при этом не предоставляют достоверных сведений о вакансии. "
+            "Вопросов больше нет, всего доброго.",
+        )
+        closing_line = (
+            epilogue_template.format(format_note=format_note)
+            if "{format_note}" in epilogue_template
+            else epilogue_template
         )
         return {
             "draft_reply": _humanize_text(closing_line),

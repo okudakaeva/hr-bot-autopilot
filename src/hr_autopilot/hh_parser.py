@@ -5,6 +5,8 @@ import re
 import urllib.parse
 import httpx
 from pydantic import BaseModel, Field
+from hr_autopilot.dictionary import TRAINING_PATTERNS
+
 
 HH_SCHEME = "https"
 HH_HOST = "hh.ru"
@@ -23,6 +25,7 @@ class VacancyData(BaseModel):
     salary: str = ""
     experience: str = ""
     schedule: str = ""
+    training_perk: str = ""
     skills: list[str] = Field(default_factory=list)
     description: str = ""
 
@@ -34,6 +37,8 @@ class VacancyData(BaseModel):
             parts.append(f"Опыт: {self.experience}")
         if self.schedule:
             parts.append(f"График и формат: {self.schedule}")
+        if self.training_perk:
+            parts.append(f"Обучение: {self.training_perk}")
         if self.skills:
             parts.append(f"Ключевые навыки: {', '.join(self.skills)}")
         if self.description:
@@ -110,6 +115,19 @@ def _format_field(val) -> str:
     return str(val)
 
 
+def extract_training_perk(description: str) -> str:
+    if not description:
+        return ""
+    for pattern in TRAINING_PATTERNS:
+        match = re.search(pattern, description, flags=re.IGNORECASE)
+        if match:
+            start = max(0, match.start() - 35)
+            end = min(len(description), match.end() + 55)
+            snippet = description[start:end]
+            return re.sub(r"\s+", " ", snippet).strip(" .,;-•\n")
+    return ""
+
+
 def parse_vacancy_html(vacancy_id: str, raw_html: str) -> VacancyData | None:
     state = _parse_initial_state(raw_html)
     if not state:
@@ -131,6 +149,7 @@ def parse_vacancy_html(vacancy_id: str, raw_html: str) -> VacancyData | None:
         salary=_format_field(v.get("compensation") or v.get("salary")),
         experience=_format_field(v.get("workExperience") or v.get("experience")),
         schedule=_format_field(v.get("workSchedule") or v.get("schedule")),
+        training_perk=extract_training_perk(desc),
         skills=skills,
         description=desc,
     )

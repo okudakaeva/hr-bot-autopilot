@@ -196,6 +196,26 @@ GREEDY_PAWS_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+TRAINING_PATTERNS = [
+    r"(корпоративн\w+\s+университет\w*|сберуниверситет\w*|образовательн\w+\s+программ\w*|внутренн\w+\s+обучен\w+|менторств\w+|наставничеств\w+|обучаем\s+с\s+нуля|готов\w+\s+обучать)"
+]
+
+HR_REMOTE_MENTION_PATTERN = re.compile(
+    r"(удалёнк|удаленк|удалённо|удаленно|дистанционн)",
+    re.IGNORECASE,
+)
+
+HR_OFFICE_ONLY_PATTERN = re.compile(
+    r"(только\s+офис|без\s+удаленк|без\s+удалёнк|удалёнки\s+нет|удаленки\s+нет|очный\s+формат)",
+    re.IGNORECASE,
+)
+
+HR_FILLER_STRIP_PATTERN = re.compile(
+    r"(?:расскажите,?\s+пожалуйста|подскажите,?\s+пожалуйста|опишите,?\s+пожалуйста|"
+    r"если\s+да,?\s+приведите.*|если\s+да,?\s+опишите.*|могли\s+бы\s+вы\s+привести.*)",
+    re.IGNORECASE,
+)
+
 
 @lru_cache(maxsize=4)
 def _read_slang_json(resolved_path: Path) -> tuple[
