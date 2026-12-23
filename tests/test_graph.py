@@ -45,7 +45,7 @@ async def _run(message: str, graph=None, thread_id: str | None = None) -> dict:
 async def test_salary_intent_and_guardrails():
     res = await _run("Какой у Вас желаемый уровень заработной платы?")
     assert res["intent"] == QuestionIntent.SALARY
-    assert "300 000" in res["draft_reply"]
+    assert "100 000" in res["draft_reply"]
     assert res["passed_guardrails"] is True
 
 
@@ -822,7 +822,7 @@ async def test_greedy_paws_mode_triggers_on_payment_and_reward_questions(payment
     res = await _run(payment_question)
     assert res["intent"] == QuestionIntent.SALARY
     assert "платите" in res["draft_reply"].lower()
-    assert "300 000" in res["draft_reply"]
+    assert "100 000" in res["draft_reply"]
     assert res["passed_guardrails"] is True
 
 
