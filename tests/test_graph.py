@@ -15,9 +15,13 @@ import hr_autopilot.dictionary as dict_mod
 
 @pytest.fixture(autouse=True)
 def isolate_environment(monkeypatch):
-    monkeypatch.setattr(graph_mod, "PROFILE_PATH", graph_mod.EXAMPLE_PROFILE_PATH)
-    monkeypatch.setattr(graph_mod, "PROMPTS_PATH", graph_mod.EXAMPLE_PROMPTS_PATH)
+    monkeypatch.setattr(graph_mod, "PROFILE_PATH", dict_mod.EXAMPLE_PROFILE_PATH)
+    monkeypatch.setattr(graph_mod, "PROMPTS_PATH", dict_mod.EXAMPLE_PROMPTS_PATH)
+    monkeypatch.setattr(dict_mod, "PROFILE_PATH", dict_mod.EXAMPLE_PROFILE_PATH)
+    monkeypatch.setattr(dict_mod, "PROMPTS_PATH", dict_mod.EXAMPLE_PROMPTS_PATH)
     monkeypatch.setattr(dict_mod, "SLANG_DICT_PATH", dict_mod.EXAMPLE_SLANG_DICT_PATH)
+    graph_mod.clear_graph_caches()
+    dict_mod.clear_dictionary_caches()
 
 
 async def _run(message: str, graph=None, thread_id: str | None = None) -> dict:
@@ -578,8 +582,8 @@ async def test_classify_counts_declarative_requirement_with_courtesy_tail_as_one
         graph=graph,
         thread_id="declarative-courtesy-thread",
     )
-    assert res["intent"] == QuestionIntent.TECH_STACK
-    assert res["total_questions"] == 1
+    assert res["intent"] == QuestionIntent.CONTINUE_PING
+    assert res["total_questions"] == 0
 
 
 @pytest.mark.asyncio
@@ -982,3 +986,62 @@ def test_donkey_receipt_disabled_omits_salary_from_audit(monkeypatch):
     audit = res["context_facts"][0]
     assert "ЧЕК ЗА КОМПЛЕКТАЦИЮ ИШАКА" not in audit
     assert "Ожидания кандидата на руки" not in audit
+
+
+@pytest.mark.asyncio
+async def test_continue_ping_skips_llm_and_does_not_pollute_history(monkeypatch):
+    llm_called = False
+
+    async def fail_if_llm_called(*args, **kwargs):
+        nonlocal llm_called
+        llm_called = True
+        return "Этот ответ не должен вызываться"
+
+    monkeypatch.setattr(graph_mod, "_generate_with_llm", fail_if_llm_called)
+    graph = build_screening_graph()
+    tid = "continue-ping-thread"
+
+    res = await _run(
+        "Спасибо. Ваш опыт с Python и LangGraph полностью подходит под задачи команды. Готовы продолжить?",
+        graph=graph,
+        thread_id=tid,
+    )
+    assert res["intent"] == QuestionIntent.CONTINUE_PING
+    assert res["passed_guardrails"] is True
+    assert res["total_questions"] == 0
+    assert llm_called is False
+    assert res.get("dialog_history", []) == []
+
+
+@pytest.mark.asyncio
+async def test_continue_ping_does_not_swallow_real_question_after_ping():
+    res = await _run("Готовы продолжить? Расскажите подробнее про ваш опыт работы с Kafka?")
+    assert res["intent"] == QuestionIntent.TECH_STACK
+    assert res["total_questions"] == 1
+
+
+@pytest.mark.asyncio
+async def test_guardrails_rejects_random_english_words_but_allows_stack(monkeypatch):
+    calls: list[dict] = []
+
+    async def fake_llm(
+        bot_message,
+        facts,
+        system_prompt,
+        is_retry,
+        vacancy_context="",
+        guardrail_feedback="",
+        dialog_history=None,
+    ):
+        calls.append({"is_retry": is_retry, "feedback": guardrail_feedback})
+        if not is_retry:
+            return "Задача проектирования на Python и FastAPI мне genuinely интересна."
+        return "Задача проектирования на Python и FastAPI мне искренне интересна."
+
+    monkeypatch.setattr(graph_mod, "_generate_with_llm", fake_llm)
+    res = await _run("Расскажите про ваш стек на Python и FastAPI?")
+
+    assert len(calls) == 2
+    assert calls[1]["is_retry"] is True
+    assert "genuinely" in calls[1]["feedback"]
+    assert res["passed_guardrails"] is True

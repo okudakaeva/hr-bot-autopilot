@@ -5,6 +5,10 @@ import re
 from hr_autopilot.schemas import QuestionIntent
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+PROFILE_PATH = DATA_DIR / "candidate_profile.json"
+EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
+PROMPTS_PATH = DATA_DIR / "prompts.json"
+EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 SLANG_DICT_PATH = DATA_DIR / "slang_dictionary.json"
 EXAMPLE_SLANG_DICT_PATH = DATA_DIR / "slang_dictionary.example.json"
 
@@ -216,6 +220,11 @@ HR_FILLER_STRIP_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+CONTINUE_PING_PATTERN = re.compile(
+    r"(?:^|[.!\n]\s*)(?:готовы\s+продолжить|продолжим|двигаемся\s+дальше)\s*\?\s*$",
+    re.IGNORECASE,
+)
+
 
 @lru_cache(maxsize=4)
 def _read_slang_json(resolved_path: Path) -> tuple[
@@ -264,6 +273,7 @@ def clear_dictionary_caches() -> None:
     _read_slang_json.cache_clear()
     _read_tech_pattern.cache_clear()
     _read_role_matching_rules.cache_clear()
+    _build_allowed_latin_tokens.cache_clear()
 
 
 @lru_cache(maxsize=4)
@@ -289,3 +299,34 @@ def _read_role_matching_rules(resolved_path: Path) -> tuple[frozenset[str], dict
 def load_role_matching_rules(path: Path | None = None) -> tuple[frozenset[str], dict[str, frozenset[str]]]:
     target = path or (SLANG_DICT_PATH if SLANG_DICT_PATH.exists() else EXAMPLE_SLANG_DICT_PATH)
     return _read_role_matching_rules(target.resolve())
+
+
+@lru_cache(maxsize=4)
+def _build_allowed_latin_tokens(
+    slang_path: Path,
+    profile_path: Path,
+    prompts_path: Path,
+) -> frozenset[str]:
+    tokens: set[str] = {"http", "https", "url", "id", "md", "pdf", "json", "xml", "yaml", "csv"}
+    for path in (slang_path, profile_path, prompts_path):
+        if not path.exists():
+            continue
+        raw_text = path.read_text(encoding="utf-8")
+        # Убираем регулярки вида \b и ?-i: перед извлечением слов
+        cleaned = re.sub(r"\\[bBwWdDsS]|\(\?[a-z-]+\:", " ", raw_text)
+        for tok in re.findall(r"[a-zA-Z]{2,}", cleaned):
+            tokens.add(tok.lower())
+    return frozenset(tokens)
+
+
+def get_allowed_latin_tokens(extra_context: str = "") -> frozenset[str]:
+    slang_p = (SLANG_DICT_PATH if SLANG_DICT_PATH.exists() else EXAMPLE_SLANG_DICT_PATH).resolve()
+    prof_p = (PROFILE_PATH if (PROFILE_PATH).exists() else EXAMPLE_PROFILE_PATH).resolve()
+    prom_p = (PROMPTS_PATH if (PROMPTS_PATH).exists() else EXAMPLE_PROMPTS_PATH).resolve()
+
+    base = _build_allowed_latin_tokens(slang_p, prof_p, prom_p)
+    if not extra_context:
+        return base
+
+    extra = {tok.lower() for tok in re.findall(r"[a-zA-Z]{2,}", extra_context)}
+    return base | extra

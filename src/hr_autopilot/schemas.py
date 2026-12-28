@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class QuestionIntent(str, Enum):
     IGNORE = "ignore"
+    CONTINUE_PING = "continue_ping"
     GREETING = "greeting"
     MOTIVATION = "motivation"
     SALARY = "salary"

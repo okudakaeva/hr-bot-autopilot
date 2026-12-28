@@ -13,6 +13,10 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import StateGraph, END
 from hr_autopilot.dictionary import (
+    PROFILE_PATH,
+    EXAMPLE_PROFILE_PATH,
+    PROMPTS_PATH,
+    EXAMPLE_PROMPTS_PATH,
     EVASION_PATTERN,
     CANDIDATE_QUESTION_PATTERNS,
     IGNORE_PATTERN,
@@ -33,8 +37,10 @@ from hr_autopilot.dictionary import (
     HR_REMOTE_MENTION_PATTERN,
     HR_OFFICE_ONLY_PATTERN,
     HR_FILLER_STRIP_PATTERN,
+    CONTINUE_PING_PATTERN,
     load_slang_dictionary,
     load_tech_stack_pattern,
+    get_allowed_latin_tokens,
 )
 from hr_autopilot.schemas import (
     AgentState, 
@@ -58,10 +64,6 @@ MAX_CANDIDATE_QUESTION_ROUNDS = 2
 TECH_QUIZ_THRESHOLD = 7
 MAX_HISTORY_ENTRIES = 12
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
-PROFILE_PATH = DATA_DIR / "candidate_profile.json"
-EXAMPLE_PROFILE_PATH = DATA_DIR / "candidate_profile.example.json"
-PROMPTS_PATH = DATA_DIR / "prompts.json"
-EXAMPLE_PROMPTS_PATH = DATA_DIR / "prompts.example.json"
 LOGS_DIR = Path(__file__).resolve().parents[2] / "logs"
 DEFAULT_LLM_BASE_URL = "https://foundation-models.api.cloud.ru/v1"
 DEFAULT_LLM_MODEL = "GigaChat/GigaChat-4-708B-A41"
@@ -301,6 +303,17 @@ def _get_prompt_text(key: str, default: str = "", prompts: dict | None = None) -
     fallbacks = data.get("fallbacks", {})
     val = fallbacks.get(key) or data.get(key) or default
     return str(val).strip()
+
+
+def _get_prompt_list(key: str, default: tuple[str, ...], prompts: dict | None = None) -> tuple[str, ...]:
+    data = prompts if prompts is not None else load_prompts()
+    fallbacks = data.get("fallbacks", {})
+    raw = fallbacks.get(key) or data.get(key)
+    if isinstance(raw, list):
+        cleaned = tuple(str(item).strip() for item in raw if str(item).strip())
+        if cleaned:
+            return cleaned
+    return default
 
 
 def load_profile(path: Path | None = None) -> dict:
@@ -647,6 +660,15 @@ def classify_node(state: AgentState) -> dict:
             is_stuffiness,
         )
 
+    if raw_q == 0 and CONTINUE_PING_PATTERN.search(text):
+        return _classify_patch(
+            QuestionIntent.CONTINUE_PING,
+            evasion_count,
+            total_questions,
+            cq_rounds,
+            stuffiness_detected,
+        )
+
     if (
         is_greedy_paws_enabled()
         and GREEDY_PAWS_PATTERN.search(text)
@@ -829,7 +851,7 @@ def build_donkey_receipt(
 def retrieve_node(state: AgentState) -> dict:
     profile = state["profile"]
     intent = state["intent"]
-    if intent == QuestionIntent.IGNORE:
+    if intent in (QuestionIntent.IGNORE, QuestionIntent.CONTINUE_PING):
         return {"context_facts": []}
 
     evasion_count = state.get("evasion_count", 0)
@@ -1001,6 +1023,22 @@ async def draft_node(state: AgentState) -> dict:
     facts = state["context_facts"]
     rev = state.get("revision_count", 0)
 
+    if intent == QuestionIntent.CONTINUE_PING:
+        ack_phrases = _get_prompt_list(
+            "continue_ping_replies",
+            (
+                "Да, двигаемся дальше.",
+                "Продолжаем, слушаю следующий вопрос.",
+                "Да, идем дальше.",
+            ),
+        )
+        return {
+            "draft_reply": _humanize_text(random.choice(ack_phrases)),
+            "revision_count": rev + 1,
+            "audit_reply": "",
+        }
+
+
     if intent == QuestionIntent.SALARY and is_greedy_paws_enabled():
         paws_template = _get_prompt_text(
             "greedy_paws_reply",
@@ -1083,8 +1121,9 @@ async def draft_node(state: AgentState) -> dict:
 
 def guardrails_node(state: AgentState) -> dict:
     intent = state["intent"]
-    if intent == QuestionIntent.IGNORE:
+    if intent in (QuestionIntent.IGNORE, QuestionIntent.CONTINUE_PING):
         return {"passed_guardrails": True, "guardrail_feedback": ""}
+
 
     reply = state["draft_reply"].strip()
     words = [w for w in re.split(r"\s+", reply) if w]
@@ -1166,12 +1205,36 @@ def guardrails_node(state: AgentState) -> dict:
                         ),
                     }
 
+    no_url_text = URL_MASK_PATTERN.sub(" ", reply)
+    allowed_latin = get_allowed_latin_tokens(
+        f"{state.get('bot_message', '')} {state.get('vacancy_context', '')} "
+        f"{' '.join(state.get('context_facts', []))} {' '.join(state.get('dialog_history', []))}"
+    )
+    for latin_word in re.findall(r"\b[a-z]{3,}\b", no_url_text):
+        if latin_word not in allowed_latin:
+            return {
+                "passed_guardrails": False,
+                "guardrail_feedback": (
+                    f"Запрещено использовать английские слова вне названий технологий ({latin_word}). "
+                    "Замени его на естественный русский аналог."
+                ),
+            }
+
     return {"passed_guardrails": True, "guardrail_feedback": ""}
 
 
 def commit_turn_node(state: AgentState) -> dict:
     if state["intent"] == QuestionIntent.IGNORE:
         return {"revision_count": 0, "guardrail_feedback": "", "audit_reply": ""}
+
+    if state["intent"] == QuestionIntent.CONTINUE_PING:
+        return {
+            "draft_reply": state["draft_reply"].strip(),
+            "audit_reply": "",
+            "session_closed": False,
+            "revision_count": 0,
+            "guardrail_feedback": "",
+        }
 
     profile = state.get("profile", {})
     fallback_url, allowed_urls = _collect_allowed_urls(profile)
