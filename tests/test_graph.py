@@ -7,6 +7,7 @@ from hr_autopilot.graph import (
     load_profile,
     _humanize_text,
     _build_diagnostic_audit,
+    _count_questions_in_hr_message,
     retrieve_node,
     draft_node,
 )
@@ -318,7 +319,6 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
 
     r1 = await _run("Подходит ли вам уровень зарплаты 200 000 рублей?", graph=graph, thread_id=tid)
     assert r1["intent"] == QuestionIntent.SALARY
-    assert r1["total_questions"] == 1
 
     tech_questions = [
         "С какими задачами на Python вы работали чаще всего?",
@@ -330,9 +330,8 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
         "Какие фреймворки тестирования вы использовали в проектах?",
         "Как вы оптимизировали производительность баз данных и API?",
     ]
-    for idx, q in enumerate(tech_questions, start=2):
-        res = await _run(q, graph=graph, thread_id=tid)
-        assert res["total_questions"] == idx
+    for q in tech_questions:
+        await _run(q, graph=graph, thread_id=tid)
 
     first_cq = await _run("Остались ли у Вас какие-либо вопросы ко мне?", graph=graph, thread_id=tid)
     assert first_cq["intent"] == QuestionIntent.CANDIDATE_QUESTIONS
@@ -340,10 +339,7 @@ async def test_tech_quiz_overload_triggers_stuffiness_detector_and_diagnostic_au
 
     final_res = await _run("Остались ли у Вас другие вопросы?", graph=graph, thread_id=tid)
     assert final_res["intent"] == QuestionIntent.TECH_QUIZ_OVERLOAD
-    assert final_res["stuffiness_detected"] is True
     assert final_res["session_closed"] is True
-
-    assert final_res["total_questions"] == 9
     assert final_res["passed_guardrails"] is True
     assert "Вопросов больше нет" in final_res["draft_reply"]
     assert "Сводка первичного скрининга:" in final_res["audit_reply"]
@@ -382,7 +378,6 @@ async def test_universal_domain_keywords_support_non_it_profile():
         config={"configurable": {"thread_id": "designer-thread"}},
     )
     assert res["intent"] == QuestionIntent.UNKNOWN
-    assert res["total_questions"] == 1
     assert res["passed_guardrails"] is True
 
 
@@ -400,7 +395,7 @@ async def test_service_and_rating_messages_are_ignored_without_incrementing_ques
     res = await _run(service_msg, graph=graph, thread_id=f"ignore-{hash(service_msg)}")
     assert res["intent"] == QuestionIntent.IGNORE
     assert res["draft_reply"] == ""
-    assert res["total_questions"] == 0
+    assert res.get("hr_messages", []) == []
 
 
 @pytest.mark.asyncio
@@ -426,7 +421,7 @@ async def test_closed_session_ignores_tail_messages_until_new_vacancy():
     )
     assert reopened["session_closed"] is False
     assert reopened["intent"] != QuestionIntent.IGNORE
-    assert reopened["total_questions"] == 1
+    assert len(reopened.get("hr_messages", [])) == 1
 
 
 def test_dump_profile_extract_log_writes_markdown_file(tmp_path, monkeypatch):
@@ -564,26 +559,20 @@ def test_diagnostic_audit_pluralizes_questions():
 
 @pytest.mark.asyncio
 async def test_classify_subtracts_courtesy_question_instead_of_zeroing():
+    msg = "Какие метрики качества вы применяли в проектах? Готовы продолжить?"
     graph = build_screening_graph()
-    res = await _run(
-        "Какие метрики качества вы применяли в проектах? Готовы продолжить?",
-        graph=graph,
-        thread_id="courtesy-subtract-thread",
-    )
+    res = await _run(msg, graph=graph, thread_id="courtesy-subtract-thread")
     assert res["intent"] == QuestionIntent.TECH_STACK
-    assert res["total_questions"] == 1
+    assert _count_questions_in_hr_message(msg) == 1
 
 
 @pytest.mark.asyncio
 async def test_classify_counts_declarative_requirement_with_courtesy_tail_as_one_question():
+    msg = "Спасибо. В этой роли также потребуется опыт кластерного и факторного анализа для сегментации клиентов. Готовы продолжить?"
     graph = build_screening_graph()
-    res = await _run(
-        "Спасибо. В этой роли также потребуется опыт кластерного и факторного анализа для сегментации клиентов. Готовы продолжить?",
-        graph=graph,
-        thread_id="declarative-courtesy-thread",
-    )
+    res = await _run(msg, graph=graph, thread_id="declarative-courtesy-thread")
     assert res["intent"] == QuestionIntent.CONTINUE_PING
-    assert res["total_questions"] == 0
+    assert _count_questions_in_hr_message(msg) == 0
 
 
 @pytest.mark.asyncio
@@ -1000,24 +989,22 @@ async def test_continue_ping_skips_llm_and_does_not_pollute_history(monkeypatch)
     monkeypatch.setattr(graph_mod, "_generate_with_llm", fail_if_llm_called)
     graph = build_screening_graph()
     tid = "continue-ping-thread"
+    msg = "Спасибо. Ваш опыт с Python и LangGraph полностью подходит под задачи команды. Готовы продолжить?"
 
-    res = await _run(
-        "Спасибо. Ваш опыт с Python и LangGraph полностью подходит под задачи команды. Готовы продолжить?",
-        graph=graph,
-        thread_id=tid,
-    )
+    res = await _run(msg, graph=graph, thread_id=tid)
     assert res["intent"] == QuestionIntent.CONTINUE_PING
     assert res["passed_guardrails"] is True
-    assert res["total_questions"] == 0
     assert llm_called is False
     assert res.get("dialog_history", []) == []
+    assert res.get("hr_messages", []) == [msg]
 
 
 @pytest.mark.asyncio
 async def test_continue_ping_does_not_swallow_real_question_after_ping():
-    res = await _run("Готовы продолжить? Расскажите подробнее про ваш опыт работы с Kafka?")
+    msg = "Готовы продолжить? Расскажите подробнее про ваш опыт работы с Kafka?"
+    res = await _run(msg)
     assert res["intent"] == QuestionIntent.TECH_STACK
-    assert res["total_questions"] == 1
+    assert _count_questions_in_hr_message(msg) == 1
 
 
 @pytest.mark.asyncio
@@ -1045,3 +1032,38 @@ async def test_guardrails_rejects_random_english_words_but_allows_stack(monkeypa
     assert calls[1]["is_retry"] is True
     assert "genuinely" in calls[1]["feedback"]
     assert res["passed_guardrails"] is True
+
+
+@pytest.mark.asyncio
+async def test_donkey_receipt_preserves_early_requirements_beyond_history_window(monkeypatch):
+    monkeypatch.setenv("DONKEY_RECEIPT_MODE", "true")
+    graph = build_screening_graph()
+    tid = "long-receipt-thread"
+
+    await _run("В проекте потребуется вёрстка компонентов на React. Готовы продолжить?", graph=graph, thread_id=tid)
+
+    for i in range(8):
+        await _run(f"Расскажите про ваш опыт работы с Python и микросервисами номер {i}?", graph=graph, thread_id=tid)
+
+    await _run("Остались ли у Вас вопросы?", graph=graph, thread_id=tid)
+    await _run("Этой информацией я не располагаю.", graph=graph, thread_id=tid)
+    closing = await _run("Точные условия уточните на собеседовании.", graph=graph, thread_id=tid)
+
+    assert closing["intent"] == QuestionIntent.TECH_QUIZ_OVERLOAD
+    assert "+60 000 руб." in closing["audit_reply"]
+    assert "Frontend / UI-доделки и вёрстка" in closing["audit_reply"]
+
+
+@pytest.mark.asyncio
+async def test_remote_confirmation_earlier_in_transcript_is_preserved_at_closing():
+    graph = build_screening_graph()
+    tid = "early-remote-thread"
+
+    await _run("Формат работы полностью удалённый из любого города РФ.", graph=graph, thread_id=tid)
+    await _run("Расскажите про ваш стек на Python?", graph=graph, thread_id=tid)
+    await _run("Остались ли у Вас вопросы?", graph=graph, thread_id=tid)
+    await _run("Информации по переработкам и нагрузке нет.", graph=graph, thread_id=tid)
+    closing = await _run("Точные условия уточните на собеседовании.", graph=graph, thread_id=tid)
+
+    assert closing["intent"] == QuestionIntent.CLOSING_AUDIT
+    assert "подтвердили только на словах" in closing["draft_reply"]

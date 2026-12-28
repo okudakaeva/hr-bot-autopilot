@@ -36,9 +36,9 @@ async def test_session_manager_reset_dialog_memory_clears_question_counters(monk
     manager = ScreeningSessionManager()
 
     r1 = await manager.process_bot_message("Расскажите про ваш стек на Python?", chat_id=909)
-    assert r1["total_questions"] == 1
+    assert len(r1["hr_messages"]) == 1
 
     manager.reset_dialog_memory(909)
 
     r2 = await manager.process_bot_message("Какие у вас ожидания по зарплате?", chat_id=909)
-    assert r2["total_questions"] == 1
+    assert len(r2["hr_messages"]) == 1

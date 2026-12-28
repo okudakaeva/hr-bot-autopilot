@@ -205,7 +205,7 @@ TRAINING_PATTERNS = [
 ]
 
 HR_REMOTE_MENTION_PATTERN = re.compile(
-    r"(удалёнк|удаленк|удалённо|удаленно|дистанционн)",
+    r"(удалёнк|удаленк|удалённ|удаленн|дистанционн)",
     re.IGNORECASE,
 )
 
@@ -312,7 +312,6 @@ def _build_allowed_latin_tokens(
         if not path.exists():
             continue
         raw_text = path.read_text(encoding="utf-8")
-        # Убираем регулярки вида \b и ?-i: перед извлечением слов
         cleaned = re.sub(r"\\[bBwWdDsS]|\(\?[a-z-]+\:", " ", raw_text)
         for tok in re.findall(r"[a-zA-Z]{2,}", cleaned):
             tokens.add(tok.lower())

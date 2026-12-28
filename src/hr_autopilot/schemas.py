@@ -56,10 +56,9 @@ class AgentState(TypedDict, total=False):
     portfolio_works: list[PortfolioWork]
     compressed_facts: list[str]
     dialog_history: list[str]
+    hr_messages: list[str]
     evasion_count: int
-    total_questions: int
     candidate_question_rounds: int
-    stuffiness_detected: bool
     session_closed: bool
     intent: QuestionIntent
     context_facts: list[str]

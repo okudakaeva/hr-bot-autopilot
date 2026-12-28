@@ -141,17 +141,13 @@ def _write_markdown_log(
 def _classify_patch(
     intent: QuestionIntent,
     evasion_count: int,
-    total_questions: int,
     candidate_question_rounds: int,
-    stuffiness_detected: bool,
     session_closed: bool = False,
 ) -> dict:
     return {
         "intent": intent,
         "evasion_count": evasion_count,
-        "total_questions": total_questions,
         "candidate_question_rounds": candidate_question_rounds,
-        "stuffiness_detected": stuffiness_detected,
         "session_closed": session_closed,
     }
 
@@ -228,7 +224,7 @@ def _build_diagnostic_audit(
     evasion_count: int,
     stuffiness_detected: bool,
     profile: dict | None = None,
-    dialog_history: list[str] | None = None,
+    hr_messages: list[str] | None = None,
     vacancy_context: str = "",
 ) -> str:
     stuffiness_text = _get_prompt_text(
@@ -274,7 +270,7 @@ def _build_diagnostic_audit(
     if is_donkey_receipt_mode_enabled() and profile:
         receipt_text, extra_total = build_donkey_receipt(
             profile=profile,
-            dialog_history=dialog_history or [],
+            hr_messages=hr_messages or [],
             vacancy_context=vacancy_context,
         )
         if extra_total > 0 and receipt_text:
@@ -609,37 +605,86 @@ async def compress_portfolio_facts(
 
     return []
 
+def _count_questions_in_hr_message(text: str) -> int:
+    if (
+        IGNORE_PATTERN.search(text)
+        or BOT_CLOSING_PATTERN.search(text)
+        or EVASION_PATTERN.search(text)
+    ):
+        return 0
+    courtesy_hits = len(NON_QUESTION_PROMPT_PATTERN.findall(text))
+    raw_q = max(0, text.count("?") - courtesy_hits)
+    if raw_q == 0 and CONTINUE_PING_PATTERN.search(text):
+        return 0
+
+    if raw_q > 0:
+        return raw_q
+    for intent, pattern in INTENT_PATTERNS:
+        active_pattern = load_tech_stack_pattern() if intent == QuestionIntent.TECH_STACK else pattern
+        if active_pattern.search(text) and intent in {
+            QuestionIntent.TECH_STACK,
+            QuestionIntent.FORMAL_CHECK,
+            QuestionIntent.SALARY,
+            QuestionIntent.MOTIVATION,
+        }:
+            return 1
+    return 0
+
+
+def _analyze_hr_transcript(hr_messages: list[str]) -> tuple[int, bool, str]:
+    total_q = sum(_count_questions_in_hr_message(msg) for msg in hr_messages)
+    is_stuffiness = total_q > TECH_QUIZ_THRESHOLD
+
+    remote_status = "remote_unclear"
+    for msg in hr_messages:
+        has_choice = bool(re.search(r"(?:на\s+выбор|или\s+удалён|или\s+удален)", msg, re.IGNORECASE))
+        if HR_OFFICE_ONLY_PATTERN.search(msg) or (
+            not has_choice and re.search(r"\bгибрид\w*", msg, re.IGNORECASE)
+        ):
+            remote_status = "office_only"
+        elif HR_REMOTE_MENTION_PATTERN.search(msg) and "?" not in msg:
+            remote_status = "remote_confirmed"
+
+    return total_q, is_stuffiness, remote_status
+
+
+def _get_full_hr_messages(state: AgentState) -> list[str]:
+    current_msg = state.get("bot_message", "").strip()
+    if NEW_VACANCY_PATTERN.search(current_msg):
+        return [current_msg] if current_msg else []
+
+    msgs = list(state.get("hr_messages", []))
+    if not msgs and state.get("dialog_history"):
+        msgs = [h.partition(":")[2].strip() for h in state["dialog_history"] if h.startswith("HR:")]
+
+    if current_msg and (not msgs or msgs[-1] != current_msg):
+        msgs.append(current_msg)
+    return msgs
+
 
 def classify_node(state: AgentState) -> dict:
     text = state["bot_message"]
     evasion_count = state.get("evasion_count", 0)
-    total_questions = state.get("total_questions", 0)
     cq_rounds = state.get("candidate_question_rounds", 0)
-    stuffiness_detected = state.get("stuffiness_detected", False)
     session_closed = state.get("session_closed", False)
+    hr_messages = [] if NEW_VACANCY_PATTERN.search(text) else list(state.get("hr_messages", []))
 
     if NEW_VACANCY_PATTERN.search(text):
         session_closed = False
         evasion_count = 0
-        total_questions = 0
         cq_rounds = 0
-        stuffiness_detected = False
     elif not session_closed and BOT_CLOSING_PATTERN.search(text):
-        is_stuffiness = stuffiness_detected or (total_questions > TECH_QUIZ_THRESHOLD)
+        _, is_stuffiness, _ = _analyze_hr_transcript([*hr_messages, text])
         return _classify_patch(
             QuestionIntent.TECH_QUIZ_OVERLOAD if is_stuffiness else QuestionIntent.CLOSING_AUDIT,
             evasion_count,
-            total_questions,
             cq_rounds,
-            is_stuffiness,
         )
     elif session_closed or IGNORE_PATTERN.search(text):
         return _classify_patch(
             QuestionIntent.IGNORE,
             evasion_count,
-            total_questions,
             cq_rounds,
-            stuffiness_detected,
             session_closed,
         )
 
@@ -649,25 +694,15 @@ def classify_node(state: AgentState) -> dict:
     if EVASION_PATTERN.search(text):
         new_evasion = evasion_count + 1
         new_cq_rounds = cq_rounds + 1
-        new_total = total_questions + raw_q
-        is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
         should_close = new_evasion >= EVASION_THRESHOLD or new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS
-        return _classify_patch(
-            QuestionIntent.CLOSING_AUDIT if should_close else QuestionIntent.CANDIDATE_QUESTIONS,
-            new_evasion,
-            new_total,
-            new_cq_rounds,
-            is_stuffiness,
-        )
+        if should_close:
+            _, is_stuffiness, _ = _analyze_hr_transcript([*hr_messages, text])
+            closing_intent = QuestionIntent.TECH_QUIZ_OVERLOAD if is_stuffiness else QuestionIntent.CLOSING_AUDIT
+            return _classify_patch(closing_intent, new_evasion, new_cq_rounds)
+        return _classify_patch(QuestionIntent.CANDIDATE_QUESTIONS, new_evasion, new_cq_rounds)
 
     if raw_q == 0 and CONTINUE_PING_PATTERN.search(text):
-        return _classify_patch(
-            QuestionIntent.CONTINUE_PING,
-            evasion_count,
-            total_questions,
-            cq_rounds,
-            stuffiness_detected,
-        )
+        return _classify_patch(QuestionIntent.CONTINUE_PING, evasion_count, cq_rounds)
 
     if (
         is_greedy_paws_enabled()
@@ -675,15 +710,7 @@ def classify_node(state: AgentState) -> dict:
         and not any(re.search(p, text, re.IGNORECASE) for p in CANDIDATE_QUESTION_PATTERNS)
         and not re.search(r"\breward\b", text, re.IGNORECASE)
     ):
-        new_total = total_questions + max(1, raw_q)
-        is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
-        return _classify_patch(
-            QuestionIntent.SALARY,
-            evasion_count,
-            new_total,
-            cq_rounds,
-            is_stuffiness,
-        )
+        return _classify_patch(QuestionIntent.SALARY, evasion_count, cq_rounds)
 
     detected_intent: QuestionIntent | None = None
     for intent, pattern in INTENT_PATTERNS:
@@ -695,44 +722,15 @@ def classify_node(state: AgentState) -> dict:
     if detected_intent is None:
         detected_intent = QuestionIntent.UNKNOWN
 
-    content_intents = {
-        QuestionIntent.TECH_STACK,
-        QuestionIntent.FORMAL_CHECK,
-        QuestionIntent.SALARY,
-        QuestionIntent.MOTIVATION,
-        QuestionIntent.UNKNOWN,
-    }
-    real_questions = max(1, raw_q) if detected_intent in content_intents else raw_q
-    new_total = total_questions + real_questions
-    is_stuffiness = stuffiness_detected or (new_total > TECH_QUIZ_THRESHOLD)
-
     if detected_intent == QuestionIntent.CANDIDATE_QUESTIONS:
         new_cq_rounds = cq_rounds + 1
-        if is_stuffiness and new_cq_rounds > 1:
-            return _classify_patch(
-                QuestionIntent.TECH_QUIZ_OVERLOAD,
-                evasion_count,
-                new_total,
-                new_cq_rounds,
-                True,
-            )
-        if new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS:
-            return _classify_patch(
-                QuestionIntent.CLOSING_AUDIT,
-                evasion_count,
-                new_total,
-                new_cq_rounds,
-                is_stuffiness,
-            )
+        _, is_stuffiness, _ = _analyze_hr_transcript([*hr_messages, text])
+        if (is_stuffiness and new_cq_rounds > 1) or new_cq_rounds > MAX_CANDIDATE_QUESTION_ROUNDS:
+            closing_intent = QuestionIntent.TECH_QUIZ_OVERLOAD if is_stuffiness else QuestionIntent.CLOSING_AUDIT
+            return _classify_patch(closing_intent, evasion_count, new_cq_rounds)
         cq_rounds = new_cq_rounds
 
-    return _classify_patch(
-        detected_intent,
-        evasion_count,
-        new_total,
-        cq_rounds,
-        is_stuffiness,
-    )
+    return _classify_patch(detected_intent, evasion_count, cq_rounds)
 
 
 def _is_hr_question_repeated(current_q: str, dialog_history: list[str], threshold: float = 0.55) -> bool:
@@ -757,19 +755,6 @@ def _is_hr_question_repeated(current_q: str, dialog_history: list[str], threshol
     return False
 
 
-def _detect_remote_status(dialog_history: list[str]) -> str:
-    hr_turns = [h.partition(":")[2] for h in dialog_history if h.startswith("HR:")]
-    last_hr = hr_turns[-1] if hr_turns else ""
-    has_choice = bool(re.search(r"(?:на\s+выбор|или\s+удалён|или\s+удален)", last_hr, re.IGNORECASE))
-    if HR_OFFICE_ONLY_PATTERN.search(last_hr) or (
-        not has_choice and re.search(r"\bгибрид\w*", last_hr, re.IGNORECASE)
-    ):
-        return "office_only"
-    if HR_REMOTE_MENTION_PATTERN.search(last_hr) and "?" not in last_hr:
-        return "remote_confirmed"
-    return "remote_unclear"
-
-
 def _parse_base_salary_net(salary_str: str) -> int:
     if not salary_str:
         return 0
@@ -780,7 +765,7 @@ def _parse_base_salary_net(salary_str: str) -> int:
 
 def build_donkey_receipt(
     profile: dict,
-    dialog_history: list[str],
+    hr_messages: list[str],
     vacancy_context: str = "",
     active_role_title: str = "",
 ) -> tuple[str, int]:
@@ -792,9 +777,7 @@ def build_donkey_receipt(
     if base_salary <= 0:
         return "", 0
 
-    hr_questions = " ".join(
-        h.partition(":")[2] for h in dialog_history if h.startswith("HR:")
-    )
+    hr_questions = " ".join(hr_messages)
     scan_corpus = f"{hr_questions} {vacancy_context}"
 
     first_vac_line = next((line for line in vacancy_context.splitlines() if line.strip()), "")
@@ -855,16 +838,16 @@ def retrieve_node(state: AgentState) -> dict:
         return {"context_facts": []}
 
     evasion_count = state.get("evasion_count", 0)
-    total_questions = state.get("total_questions", 1)
-    stuffiness_detected = state.get("stuffiness_detected", False)
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD):
+        full_hr = _get_full_hr_messages(state)
+        total_q, is_stuffiness, _ = _analyze_hr_transcript(full_hr)
         audit_text = _build_diagnostic_audit(
-            total_questions=total_questions,
+            total_questions=total_q,
             evasion_count=evasion_count,
-            stuffiness_detected=stuffiness_detected or intent == QuestionIntent.TECH_QUIZ_OVERLOAD,
+            stuffiness_detected=is_stuffiness or intent == QuestionIntent.TECH_QUIZ_OVERLOAD,
             profile=profile,
-            dialog_history=state.get("dialog_history", []),
+            hr_messages=full_hr,
             vacancy_context=state.get("vacancy_context", ""),
         )
         return {"context_facts": [audit_text]}
@@ -1052,7 +1035,8 @@ async def draft_node(state: AgentState) -> dict:
         return {"draft_reply": _humanize_text(paws_reply), "revision_count": rev + 1, "audit_reply": ""}
 
     if intent in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD) and facts:
-        remote_status = _detect_remote_status(state.get("dialog_history", []))
+        _, _, remote_status = _analyze_hr_transcript(_get_full_hr_messages(state))
+
         if remote_status == "remote_confirmed":
             format_note = "удалёнку формально подтвердили только на словах без деталей по команде"
         elif remote_status == "office_only":
@@ -1073,7 +1057,7 @@ async def draft_node(state: AgentState) -> dict:
         )
         return {
             "draft_reply": _humanize_text(closing_line),
-            "audit_reply": _humanize_text(facts[0]),
+            "audit_reply": facts[0].strip(),
             "revision_count": rev + 1,
         }
 
@@ -1095,12 +1079,14 @@ async def draft_node(state: AgentState) -> dict:
     if llm_reply:
         return {"draft_reply": _humanize_text(llm_reply), "revision_count": rev + 1, "audit_reply": ""}
 
+    full_hr = _get_full_hr_messages(state)
+    total_q, is_stuffiness, _ = _analyze_hr_transcript(full_hr)
     audit_summary = _build_diagnostic_audit(
-        total_questions=state.get("total_questions", 1),
+        total_questions=total_q,
         evasion_count=state.get("evasion_count", 0),
-        stuffiness_detected=state.get("stuffiness_detected", False),
+        stuffiness_detected=is_stuffiness,
         profile=profile,
-        dialog_history=state.get("dialog_history", []),
+        hr_messages=full_hr,
         vacancy_context=state.get("vacancy_context", ""),
     )
 
@@ -1227,11 +1213,14 @@ def commit_turn_node(state: AgentState) -> dict:
     if state["intent"] == QuestionIntent.IGNORE:
         return {"revision_count": 0, "guardrail_feedback": "", "audit_reply": ""}
 
+    full_hr = _get_full_hr_messages(state)
+
     if state["intent"] == QuestionIntent.CONTINUE_PING:
         return {
             "draft_reply": state["draft_reply"].strip(),
             "audit_reply": "",
             "session_closed": False,
+            "hr_messages": full_hr,
             "revision_count": 0,
             "guardrail_feedback": "",
         }
@@ -1247,17 +1236,16 @@ def commit_turn_node(state: AgentState) -> dict:
         )
 
     is_closing = state["intent"] in (QuestionIntent.CLOSING_AUDIT, QuestionIntent.TECH_QUIZ_OVERLOAD)
-    
+
     if is_closing:
-        final_audit = state.get("audit_reply", "").strip() or _humanize_text(
-            _build_diagnostic_audit(
-                total_questions=state.get("total_questions", 1),
-                evasion_count=state.get("evasion_count", 0),
-                stuffiness_detected=state.get("stuffiness_detected", False),
-                profile=profile,
-                dialog_history=state.get("dialog_history", []),
-                vacancy_context=state.get("vacancy_context", ""),
-            )
+        total_q, is_stuffiness, _ = _analyze_hr_transcript(full_hr)
+        final_audit = state.get("audit_reply", "").strip() or _build_diagnostic_audit(
+            total_questions=total_q,
+            evasion_count=state.get("evasion_count", 0),
+            stuffiness_detected=is_stuffiness,
+            profile=profile,
+            hr_messages=full_hr,
+            vacancy_context=state.get("vacancy_context", ""),
         )
     else:
         final_audit = ""
@@ -1270,7 +1258,7 @@ def commit_turn_node(state: AgentState) -> dict:
         if trimmed:
             clean_reply = trimmed
 
-    history = list(state.get("dialog_history", []))
+    history = [] if NEW_VACANCY_PATTERN.search(state["bot_message"]) else list(state.get("dialog_history", []))
     history.append(f"HR: {state['bot_message'].strip()}")
     history.append(f"Кандидат: {clean_reply}")
 
@@ -1279,6 +1267,7 @@ def commit_turn_node(state: AgentState) -> dict:
         "audit_reply": final_audit,
         "session_closed": is_closing,
         "dialog_history": history[-MAX_HISTORY_ENTRIES:],
+        "hr_messages": full_hr,
         "revision_count": 0,
         "guardrail_feedback": "",
     }
